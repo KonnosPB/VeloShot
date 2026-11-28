@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-11-28
+
+### Fixed
+- **Snap Strict-Confinement Startup:** Under strict Snap confinement, use `NON_UNIQUE` `GApplication` mode and forward single-instance CLI commands over a Snap-private Unix-domain socket (`$XDG_RUNTIME_DIR/snap.<instance>/veloshot.sock`) instead of claiming a custom session D-Bus service name blocked by AppArmor.
+- **Permission Dialog Auto-Sizing:** Replaced fixed-height `StatusPage` sizing in the GNOME screenshot permission dialog with content-driven layout so the Close button is never clipped.
+
 ## [0.1.1] - 2026-11-28
 
 ### Added

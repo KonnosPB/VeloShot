@@ -20,6 +20,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.1.2" date="2026-11-28">
+      <description>
+        <p>Start unter strenger Snap-Abschottung über privaten Unix-Socket statt D-Bus-Name-Ownership behoben und Berechtigungsdialog automatisch passend skaliert.</p>
+      </description>
+    </release>
     <release version="0.1.1" date="2026-11-28">
       <description>
         <p>Autostart-Einstellung beim Anmelden, sauberer GNOME-Wayland-Berechtigungs-Flow, headless veloshot quit ohne Segfault sowie Snapcraft-core24-Build.</p>
