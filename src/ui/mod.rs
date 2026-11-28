@@ -335,25 +335,56 @@ fn request_screenshot_permission_and_capture(
         return;
     }
 
-    let spinner = gtk4::Spinner::builder().spinning(true).build();
-    let status = adw::StatusPage::builder()
+    let icon = gtk4::Image::builder()
         .icon_name(APP_ID)
-        .css_classes(["compact"])
-        .title(tr(
+        .pixel_size(64)
+        .margin_bottom(4)
+        .build();
+    let title_lbl = gtk4::Label::builder()
+        .label(tr(
             "Screenshot-Berechtigung erforderlich",
             "Screenshot Permission Required",
         ))
-        .description(tr(
+        .css_classes(["title-2"])
+        .wrap(true)
+        .justify(gtk4::Justification::Center)
+        .build();
+    let desc_lbl = gtk4::Label::builder()
+        .label(tr(
             "Bitte im Systemdialog einmalig „Erlauben“ wählen, damit VeloShot Screenshots direkt aufnehmen kann.",
             "Please choose \"Allow\" once in the system dialog so VeloShot can capture screenshots directly.",
         ))
-        .child(&spinner)
-        .vexpand(true)
+        .css_classes(["dim-label"])
+        .wrap(true)
+        .max_width_chars(44)
+        .justify(gtk4::Justification::Center)
         .build();
+    let action_slot = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .halign(gtk4::Align::Center)
+        .margin_top(8)
+        .build();
+    let spinner = gtk4::Spinner::builder().spinning(true).build();
+    action_slot.append(&spinner);
+
+    let body = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(12)
+        .margin_top(20)
+        .margin_bottom(24)
+        .margin_start(28)
+        .margin_end(28)
+        .halign(gtk4::Align::Center)
+        .valign(gtk4::Align::Center)
+        .build();
+    body.append(&icon);
+    body.append(&title_lbl);
+    body.append(&desc_lbl);
+    body.append(&action_slot);
 
     let content = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     content.append(&adw::HeaderBar::new());
-    content.append(&status);
+    content.append(&body);
 
     let perm_win = adw::Window::builder()
         .application(&state.app)
@@ -363,7 +394,6 @@ fn request_screenshot_permission_and_capture(
             "Screenshot Permission — VeloShot",
         ))
         .default_width(440)
-        .default_height(320)
         .resizable(false)
         .content(&content)
         .build();
@@ -379,7 +409,6 @@ fn request_screenshot_permission_and_capture(
     perm_win.add_controller(esc_ctrl);
     perm_win.present();
 
-    let status_ref = status.clone();
     gtk4::glib::MainContext::default().spawn_local(async move {
         // Give Wayland / GNOME Shell a brief moment to focus perm_win before requesting portal access
         gtk4::glib::timeout_future(std::time::Duration::from_millis(220)).await;
@@ -400,14 +429,17 @@ fn request_screenshot_permission_and_capture(
             }
             Ok(Err(CaptureError::PermissionRequired(msg))) => {
                 crate::logging::log_warn("Aufnahme", &msg);
-                status_ref.set_title(tr(
+                title_lbl.set_label(tr(
                     "Screenshot-Berechtigung verweigert",
                     "Screenshot Permission Denied",
                 ));
-                status_ref.set_description(Some(tr(
+                desc_lbl.set_label(tr(
                     "VeloShot darf derzeit keine Screenshots aufnehmen. Bitte in den GNOME-Einstellungen → Apps → VeloShot → Screenshots aktivieren und erneut versuchen.",
                     "VeloShot is currently not allowed to take screenshots. Please enable Screenshots in GNOME Settings → Apps → VeloShot and try again.",
-                )));
+                ));
+                while let Some(child) = action_slot.first_child() {
+                    action_slot.remove(&child);
+                }
                 let close_btn = gtk4::Button::builder()
                     .label(tr("Schließen", "Close"))
                     .halign(gtk4::Align::Center)
@@ -421,7 +453,7 @@ fn request_screenshot_permission_and_capture(
                         win.set_visible(true);
                     }
                 });
-                status_ref.set_child(Some(&close_btn));
+                action_slot.append(&close_btn);
                 perm_win.present();
             }
             Ok(Err(CaptureError::Cancelled)) => {

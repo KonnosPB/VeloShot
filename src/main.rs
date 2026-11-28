@@ -7,6 +7,7 @@ mod clipboard;
 mod config;
 mod history;
 mod i18n;
+mod ipc;
 mod logging;
 mod ocr;
 mod shortcuts;
@@ -15,6 +16,7 @@ mod ui;
 
 use std::cell::{Cell, RefCell};
 use std::env;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
 
@@ -23,8 +25,51 @@ use gtk4::{gio, glib};
 use libadwaita as adw;
 
 use crate::config::APP_ID;
+use crate::ipc::{IpcCommand, IpcRequest};
 use crate::tray::TrayCommand;
 use crate::ui::{AppState, carousel, main_window, preferences, trigger_capture_flow};
+
+fn dispatch_command(
+    cmd: IpcCommand,
+    state: AppState,
+    app: &adw::Application,
+    hold: &Rc<RefCell<Option<gio::ApplicationHoldGuard>>>,
+    snap_sock: Option<&PathBuf>,
+) -> bool {
+    state.reload_config();
+    match cmd {
+        IpcCommand::Capture => {
+            trigger_capture_flow(state, None);
+            false
+        }
+        IpcCommand::History => {
+            carousel::open_carousel(state);
+            false
+        }
+        IpcCommand::MainWindow => {
+            if let Some(win) = app.active_window() {
+                win.present();
+            } else {
+                main_window::open_main_window(state);
+            }
+            false
+        }
+        IpcCommand::Settings => {
+            let win = app.active_window();
+            preferences::open_preferences(state, win.as_ref());
+            false
+        }
+        IpcCommand::Daemon => false,
+        IpcCommand::Quit => {
+            if let Some(sock) = snap_sock {
+                ipc::cleanup_socket(sock);
+            }
+            hold.borrow_mut().take();
+            app.quit();
+            true
+        }
+    }
+}
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -105,6 +150,17 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Some("quit") => {
+            if shortcuts::is_running_in_snap() {
+                let sock = ipc::snap_socket_path();
+                let _ = ipc::try_send_request(
+                    &sock,
+                    IpcRequest {
+                        command: IpcCommand::Quit,
+                        enable_log: log_enabled,
+                    },
+                );
+                return ExitCode::SUCCESS;
+            }
             // Forward `quit` headlessly over GIO D-Bus without initializing GTK4/Libadwaita/GL
             // or spawning the tray service when no background daemon is running.
             let app =
@@ -125,6 +181,25 @@ fn main() -> ExitCode {
         _ => {}
     }
 
+    let in_snap = shortcuts::is_running_in_snap();
+    let snap_sock = if in_snap {
+        let sock = ipc::snap_socket_path();
+        if let Some(cmd) = IpcCommand::from_cli(first_cmd)
+            && ipc::try_send_request(
+                &sock,
+                IpcRequest {
+                    command: cmd,
+                    enable_log: log_enabled,
+                },
+            )
+        {
+            return ExitCode::SUCCESS;
+        }
+        Some(sock)
+    } else {
+        None
+    };
+
     // Prefer GL GSK renderer on Wayland unless overridden by the user: avoids GTK 4.22 Vulkan
     // swapchain rebuild warnings (VK_SUBOPTIMAL_KHR / VK_ERROR_OUT_OF_DATE_KHR) and stutter.
     if env::var_os("GSK_RENDERER").is_none() {
@@ -137,9 +212,16 @@ fn main() -> ExitCode {
     adw::init().expect("Libadwaita konnte nicht initialisiert werden");
     logging::init(log_enabled);
 
+    let app_flags = if in_snap {
+        // Under strict Snap confinement AppArmor blocks owning custom D-Bus service names;
+        // single-instance CLI forwarding is handled via `snap_sock` instead.
+        gio::ApplicationFlags::HANDLES_COMMAND_LINE | gio::ApplicationFlags::NON_UNIQUE
+    } else {
+        gio::ApplicationFlags::HANDLES_COMMAND_LINE
+    };
     let app = adw::Application::builder()
         .application_id(APP_ID)
-        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
+        .flags(app_flags)
         .build();
 
     let shared_state: Rc<RefCell<Option<AppState>>> = Rc::new(RefCell::new(None));
@@ -154,6 +236,7 @@ fn main() -> ExitCode {
     let state_cmd = Rc::clone(&shared_state);
     let hold_cmd = Rc::clone(&daemon_hold);
     let init_cmd = Rc::clone(&initialized);
+    let snap_sock_cmd = snap_sock.clone();
     app.connect_command_line(move |app, cmdline| {
         let args = cmdline.arguments();
         if args.iter().skip(1).any(|a| a.to_str() == Some("--log")) {
@@ -181,38 +264,53 @@ fn main() -> ExitCode {
             let state_tray = state.clone();
             let app_tray = app.clone();
             let hold_tray = Rc::clone(&hold_cmd);
+            let snap_sock_tray = snap_sock_cmd.clone();
             glib::MainContext::default().spawn_local(async move {
                 while let Ok(cmd) = tray_rx.recv().await {
-                    state_tray.reload_config();
-                    match cmd {
-                        TrayCommand::Capture => {
-                            trigger_capture_flow(state_tray.clone(), None);
-                        }
-                        TrayCommand::History => {
-                            carousel::open_carousel(state_tray.clone());
-                        }
-                        TrayCommand::MainWindow => {
-                            if let Some(win) = app_tray.active_window() {
-                                win.present();
-                            } else {
-                                main_window::open_main_window(state_tray.clone());
-                            }
-                        }
-                        TrayCommand::Settings => {
-                            let win = app_tray.active_window();
-                            preferences::open_preferences(state_tray.clone(), win.as_ref());
-                        }
-                        TrayCommand::Quit => {
-                            hold_tray.borrow_mut().take();
-                            app_tray.quit();
-                            break;
-                        }
+                    let ipc_cmd = match cmd {
+                        TrayCommand::Capture => IpcCommand::Capture,
+                        TrayCommand::History => IpcCommand::History,
+                        TrayCommand::MainWindow => IpcCommand::MainWindow,
+                        TrayCommand::Settings => IpcCommand::Settings,
+                        TrayCommand::Quit => IpcCommand::Quit,
+                    };
+                    if dispatch_command(
+                        ipc_cmd,
+                        state_tray.clone(),
+                        &app_tray,
+                        &hold_tray,
+                        snap_sock_tray.as_ref(),
+                    ) {
+                        break;
                     }
                 }
             });
-        }
 
-        state.reload_config();
+            // In Snap mode, also listen on the Snap-private Unix socket for CLI commands.
+            if let Some(sock) = snap_sock_cmd.clone()
+                && let Some(ipc_rx) = ipc::spawn_listener(sock.clone())
+            {
+                let state_ipc = state.clone();
+                let app_ipc = app.clone();
+                let hold_ipc = Rc::clone(&hold_cmd);
+                glib::MainContext::default().spawn_local(async move {
+                    while let Ok(req) = ipc_rx.recv().await {
+                        if req.enable_log {
+                            logging::set_enabled(true);
+                        }
+                        if dispatch_command(
+                            req.command,
+                            state_ipc.clone(),
+                            &app_ipc,
+                            &hold_ipc,
+                            Some(&sock),
+                        ) {
+                            break;
+                        }
+                    }
+                });
+            }
+        }
 
         let subcommand = args
             .iter()
@@ -220,37 +318,18 @@ fn main() -> ExitCode {
             .filter_map(|s| s.to_str())
             .find(|&s| s != "--log");
 
-        match subcommand {
-            None | Some("capture") => {
-                trigger_capture_flow(state, None);
-            }
-            Some("history") => {
-                carousel::open_carousel(state);
-            }
-            Some("window") => {
-                if let Some(win) = app.active_window() {
-                    win.present();
-                } else {
-                    main_window::open_main_window(state);
-                }
-            }
-            Some("settings") => {
-                let win = app.active_window();
-                preferences::open_preferences(state, win.as_ref());
-            }
-            Some("daemon") => {
-                // Background tray service is already active and held open.
-            }
-            Some("quit") => {
-                hold_cmd.borrow_mut().take();
-                app.quit();
-            }
-            _ => {}
+        if let Some(cmd) = IpcCommand::from_cli(subcommand) {
+            dispatch_command(cmd, state, app, &hold_cmd, snap_sock_cmd.as_ref());
+        } else {
+            state.reload_config();
         }
         0
     });
 
     let code = app.run();
+    if let Some(sock) = &snap_sock {
+        ipc::cleanup_socket(sock);
+    }
     ExitCode::from(code.value() as u8)
 }
 
