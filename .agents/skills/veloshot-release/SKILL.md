@@ -15,13 +15,13 @@ This skill documents how VeloShot's Git flow, GitHub Actions pipelines, GitHub R
 
 ## 1. Branch & GitHub Ruleset Model
 
-- **Protected branches:** `main` (default branch) and `develop`.
-- **Workflow:** Work on `develop` (or feature branches) → open Pull Request into `main` → wait for CI → merge PR → tag release `vX.Y.Z` on `main`.
+- **Protected branch:** `main` (default branch). Trunk-based flow, no long-lived `develop` branch.
+- **Workflow:** Work on a short-lived branch (`feature/…`, `fix/…`, `chore/…`) → open Pull Request into `main` → wait for CI → squash-merge PR → tag release `vX.Y.Z` on `main`.
 - **Branch rules on `main`:**
   - Pull Request required (`0` approvals needed for solo work; admin bypass enabled).
   - Required status check: **`Build, Lint & Test`** (from `.github/workflows/ci.yml`).
   - Block force pushes & restrict deletions.
-  - **Automatically delete head branches** is enabled on GitHub: after merging PRs from `develop` into `main`, GitHub deletes remote `origin/develop`. Pushing from local `develop` (`git push origin develop`) recreates `origin/develop` cleanly whenever new work starts.
+  - **Automatically delete head branches** is enabled on GitHub: short-lived branches are removed after their PR is merged. After a merge run `git checkout main && git pull --ff-only origin main && git branch -d <branch>`.
 - **Git identity in this repo:** Keep local git author set to:
   ```bash
   git config --local user.name "KonnosPB"
@@ -34,10 +34,10 @@ This skill documents how VeloShot's Git flow, GitHub Actions pipelines, GitHub R
 
 | Workflow | File | Triggers | What it does |
 | :--- | :--- | :--- | :--- |
-| **CI** | `.github/workflows/ci.yml` | `push` / `pull_request` on `main` & `develop`, `workflow_dispatch` | Installs `libgtk-4-dev`, `libadwaita-1-dev`, `pkg-config`, `libdbus-1-dev`; runs `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`, and `cargo build --release`. |
+| **CI** | `.github/workflows/ci.yml` | `push` on `main`, `pull_request` into `main`, `workflow_dispatch` | Installs `libgtk-4-dev`, `libadwaita-1-dev`, `pkg-config`, `libdbus-1-dev`; runs `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`, and `cargo build --release`. |
 | **Release** | `.github/workflows/release.yml` | Push tag `v*`, `workflow_dispatch` | Tests & builds release binary on `ubuntu-24.04`, packages `veloshot-<tag>-x86_64-linux-gnu.tar.gz` (binary + `install-local.sh` + `data/` + `LICENSE` + `README.md`) + `SHA256SUMS.txt`, and publishes a GitHub Release on `v*` tags. |
 | **Build and Publish Snap** | `.github/workflows/snap.yml` | Push tag `v*`, `workflow_dispatch` | Builds strict `core24` snap via `snapcore/action-build@v1` using `snap/snapcraft.yaml`, then publishes via `snapcore/action-publish@v1` to `candidate` (on `v*` tags) or the chosen `release_channel` (`edge`, `beta`, `candidate`, `stable`, `none`). |
-| **Dependabot** | `.github/dependabot.yml` | Weekly schedule | Opens PRs targeting `develop` for outdated `cargo` crates and `github-actions` versions. |
+| **Dependabot** | `.github/dependabot.yml` | Weekly schedule | Opens PRs targeting `main` for outdated `cargo` crates and `github-actions` versions. |
 
 ### Why `ubuntu-24.04` Builds Work on Ubuntu 26.04+
 Linux binaries are forward-compatible with newer `glibc` versions. Building on `ubuntu-24.04` ensures the binary works on both Ubuntu 24.04 LTS and Ubuntu 26.04 LTS+, which is why the tarball uses the distro-neutral name `veloshot-<tag>-x86_64-linux-gnu.tar.gz`.
@@ -60,7 +60,7 @@ Linux binaries are forward-compatible with newer `glibc` versions. Building on `
 
 ## 4. Standard Release Checklist (`vX.Y.Z`)
 
-1. **Pre-flight checks locally on `develop`:**
+1. **Pre-flight checks locally on the release branch (`release/vX.Y.Z`):**
    ```bash
    cargo fmt --all -- --check
    cargo clippy --all-targets -- -D warnings
@@ -73,15 +73,14 @@ Linux binaries are forward-compatible with newer `glibc` versions. Building on `
    - `snap/snapcraft.yaml` (`version: "X.Y.Z"`)
    - `data/io.github.konnospb.VeloShot.metainfo.xml` (`<release version="X.Y.Z" date="YYYY-MM-DD">`)
    - `CHANGELOG.md` (move items from `[Unreleased]` to `[X.Y.Z] - YYYY-MM-DD`)
-3. **Merge `develop` → `main` via PR:**
-   - Commit & push to `origin/develop`, open PR into `main`, wait until **CI / Build, Lint & Test** is green, and merge.
+3. **Merge `release/vX.Y.Z` → `main` via PR:**
+   - Commit & push the release branch, open PR into `main`, wait until **CI / Build, Lint & Test** is green, and merge.
 4. **Tag & release from `main`:**
    ```bash
    git checkout main
-   git pull origin main
+   git pull --ff-only origin main
    git tag -a vX.Y.Z -m "VeloShot vX.Y.Z"
    git push origin vX.Y.Z
-   git checkout develop
    ```
    Pushing `vX.Y.Z` automatically triggers **both** `Release` (GitHub Release tarball + checksums) and `Build and Publish Snap` (`candidate` channel).
 5. **Verify & promote Snap:**

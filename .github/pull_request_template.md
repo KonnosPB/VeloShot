@@ -10,7 +10,7 @@
 
 ## Verification Checklist
 
-- [ ] Targets `develop` (or release PR `develop` → `main`)
+- [ ] Short-lived branch targeting `main`
 - [ ] `cargo fmt --all -- --check` passes
 - [ ] `cargo clippy --all-targets -- -D warnings` passes
 - [ ] `cargo test --all-targets` passes
