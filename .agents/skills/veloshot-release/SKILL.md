@@ -78,7 +78,7 @@ Linux binaries are forward-compatible with newer `glibc` versions. Building on `
 4. **Tag & release from `main`:**
    ```bash
    git checkout main
-   git pull origin main
+   git pull --ff-only origin main
    git tag -a vX.Y.Z -m "VeloShot vX.Y.Z"
    git push origin vX.Y.Z
    ```
