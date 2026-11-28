@@ -4,7 +4,7 @@ Thank you for contributing to **VeloShot**!
 
 ## Branch & Pull Request Workflow
 
-- Always open Pull Requests against **`develop`** (not `main`). Releases are merged from `develop` into `main`.
+- Use short-lived branches (`feature/…`, `fix/…`, `chore/…`) and open Pull Requests against **`main`** (trunk-based). Releases are tagged directly on `main`.
 - Keep commits focused and free of machine-specific paths or secrets.
 
 ## Prerequisites (Ubuntu)

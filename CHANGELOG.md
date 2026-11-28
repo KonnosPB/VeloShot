@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Trunk-based workflow:** Removed the long-lived `develop` branch; short-lived branches are merged into `main` via Pull Request. CI now runs once per PR (`pull_request` into `main`) and on `push` to `main`, and Dependabot targets `main`.
+
 ## [0.1.2] - 2026-11-28
 
 ### Fixed
