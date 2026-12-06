@@ -128,7 +128,7 @@ pub fn spawn_tray() -> async_channel::Receiver<TrayCommand> {
     let (tx, rx) = async_channel::unbounded();
     crate::capture::tokio_runtime().spawn(async move {
         let tray = SnapTray { tx };
-        let res = if std::env::var_os("SNAP").is_some() {
+        let res = if crate::shortcuts::is_running_in_snap() {
             tray.disable_dbus_name(true).spawn().await
         } else {
             tray.spawn().await
@@ -160,7 +160,7 @@ fn tray_icon_pixmaps() -> Vec<Icon> {
         .clone()
 }
 
-/// Renders the VeloShot squircle + viewfinder + lens emblem via Cairo into SNI ARGB32 format.
+/// Renders the minimal 2-color VeloShot emblem (flat GNOME Blue rounded square + crisp white viewfinder corners).
 fn render_branded_tray_icon(size: i32) -> Icon {
     let s = size as f64;
     let mut surface =
@@ -171,24 +171,17 @@ fn render_branded_tray_icon(size: i32) -> Icon {
         let _ = cr.paint();
         cr.set_operator(cairo::Operator::Over);
 
-        let margin = 0.0;
-        let box_s = s;
-        let radius = s * 0.20;
-
-        // Clean GNOME Blue -> Indigo squircle badge
-        draw_rounded_rect(&cr, margin, margin, box_s, box_s, radius);
-        let bg = cairo::LinearGradient::new(0.0, 0.0, s, s);
-        bg.add_color_stop_rgba(0.0, 0.208, 0.518, 0.894, 1.0); // #3584e4
-        bg.add_color_stop_rgba(1.0, 0.357, 0.275, 0.839, 1.0); // #5b46d6
-        let _ = cr.set_source(&bg);
+        // Color 1: Flat GNOME Blue squircle badge (#3584e4)
+        draw_rounded_rect(&cr, 0.0, 0.0, s, s, s * 0.22);
+        cr.set_source_rgba(0.208, 0.518, 0.894, 1.0);
         let _ = cr.fill();
 
-        // Bold white viewfinder corner brackets
-        let p0 = s * 0.19;
-        let p1 = s * 0.81;
-        let arm = s * 0.16;
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.98);
-        cr.set_line_width((s * 0.09).max(1.9));
+        // Color 2: 4 bold pure-white viewfinder corner brackets (clean open center)
+        let p0 = s * 0.24;
+        let p1 = s * 0.76;
+        let arm = s * 0.17;
+        cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+        cr.set_line_width((s * 0.125).max(2.4));
         cr.set_line_cap(cairo::LineCap::Round);
         cr.set_line_join(cairo::LineJoin::Round);
         for (cx, cy, dx, dy) in [
@@ -202,18 +195,6 @@ fn render_branded_tray_icon(size: i32) -> Icon {
             cr.line_to(cx, cy + dy);
             let _ = cr.stroke();
         }
-
-        // Clean centered aperture ring + subtle warm accent dot
-        let cx = s * 0.5;
-        let cy = s * 0.5;
-        cr.arc(cx, cy, s * 0.155, 0.0, std::f64::consts::TAU);
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.98);
-        cr.set_line_width((s * 0.078).max(1.7));
-        let _ = cr.stroke();
-
-        cr.arc(cx, cy, (s * 0.058).max(1.4), 0.0, std::f64::consts::TAU);
-        cr.set_source_rgba(1.0, 0.541, 0.169, 1.0); // #ff8a2b
-        let _ = cr.fill();
     }
 
     surface.flush();
@@ -437,14 +418,27 @@ mod tests {
             assert_eq!(icon.data.len(), (expected * expected * 4) as usize);
             // Outer corner stays transparent for rounded squircle silhouette
             assert_eq!(icon.data[0], 0);
-            // Center lens area is opaque
+            // Clean open center is opaque GNOME Blue
             let mid = ((expected as usize / 2) * expected as usize + expected as usize / 2) * 4;
             assert_eq!(icon.data[mid], 255);
-            // Upper squircle region is opaque vibrant blue-violet
+            // Upper squircle region is opaque GNOME Blue
             let badge =
                 (expected as usize / 6) * expected as usize * 4 + (expected as usize / 2) * 4;
             assert_eq!(icon.data[badge], 255);
             assert!(icon.data[badge + 3] > 150);
+            // Viewfinder corner bracket pixel is crisp white
+            let p0_px = (expected as f64 * 0.24).round() as usize;
+            let bracket = (p0_px * expected as usize + p0_px) * 4;
+            assert_eq!(icon.data[bracket], 255);
+            assert!(
+                icon.data[bracket + 1] > 180
+                    && icon.data[bracket + 2] > 180
+                    && icon.data[bracket + 3] > 180
+            );
+            // Strictly 2-color palette (blue + white): no warm/orange third-color pixels
+            for px in icon.data.chunks_exact(4) {
+                assert!(!(px[1] > 200 && px[3] < 100));
+            }
         }
     }
 

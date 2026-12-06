@@ -388,6 +388,23 @@ mod tests {
         "In Snap mode, please add VeloShot in GNOME Startup Applications.",
         "Screenshot Permission Denied",
         "VeloShot is currently not allowed to take screenshots. Please enable Screenshots in GNOME Settings → Apps → VeloShot and try again.",
+        "Wayland GlobalShortcuts portal is not available on this desktop",
+        "VeloShot: Capture Region",
+        "VeloShot: Open Carousel History",
+        "Portal shortcut setup cancelled",
+        "Portal shortcuts updated",
+        "Portal shortcuts saved",
+        "Wayland Portal Shortcuts",
+        "Recommended on GNOME/Wayland and Snap — opens the system dialog",
+        "Configure in Portal",
+        "Waiting for system dialog…",
+        "Assign global shortcuts directly via the system dialog.",
+        "Configure Shortcuts",
+        "Not configured yet — assign in the system dialog",
+        "Configure…",
+        "Disable system screenshot on Print",
+        "Frees the Print key for VeloShot",
+        "System screenshot on Print disabled",
     ];
 
     #[test]

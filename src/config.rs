@@ -281,6 +281,8 @@ pub struct AppConfig {
     pub filename_pattern: String,
     pub export_format: ExportFormat,
     pub editor_icon_size: EditorIconSize,
+    #[serde(default)]
+    pub portal_shortcuts_configured: bool,
 }
 
 pub fn default_filename_pattern() -> String {
@@ -301,6 +303,7 @@ impl Default for AppConfig {
             filename_pattern: default_filename_pattern(),
             export_format: ExportFormat::Png,
             editor_icon_size: EditorIconSize::Medium,
+            portal_shortcuts_configured: false,
         }
     }
 }
@@ -447,6 +450,7 @@ mod tests {
             filename_pattern: "Snap_<year>-<month>-<day>".to_string(),
             export_format: ExportFormat::Jpg,
             editor_icon_size: EditorIconSize::Large,
+            portal_shortcuts_configured: true,
         };
 
         cfg.save_to(&tmp).expect("save config");
@@ -464,6 +468,7 @@ mod tests {
         assert_eq!(loaded.filename_pattern, "Snap_<year>-<month>-<day>");
         assert_eq!(loaded.export_format, ExportFormat::Jpg);
         assert_eq!(loaded.editor_icon_size, EditorIconSize::Large);
+        assert!(loaded.portal_shortcuts_configured);
     }
 
     #[test]

@@ -64,7 +64,7 @@ pub fn spawn_tesseract_install_async() -> async_channel::Receiver<Result<String>
 }
 
 fn run_tesseract_install(lang: ResolvedLang) -> Result<String> {
-    if std::env::var_os("SNAP").is_some() {
+    if crate::shortcuts::is_running_in_snap() {
         return Err(anyhow!(
             "{} {}",
             tr(

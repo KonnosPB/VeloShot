@@ -32,11 +32,13 @@ Ein schnelles, flüssiges Screenshot-Werkzeug in **Rust** mit **GTK4 + Libadwait
   - **Rechteck** (`1`), **Pfeil** (`2`), **Kreis / Ellipse** (`3`), **Textmarker** (`4`), **Freihand** (`5`), **Nummerierte Schritte 1-2-3** (`6`)
   - **Text** (`7`), **Sprechblase** (`8`), **Verpixeln / Schwärzen** (`9`), **Fokus / Spotlight** (`0`), **Zuschneiden / Crop** (`C`)
   - **Hintergrundfüllungen** für Formen/Text/Sprechblasen, **90°-Drehung & Spiegeln**, **Beautify-Rahmen** (Farbverlauf, abgerundete Ecken, Schlagschatten) sowie optionale **Offline-Texterkennung (OCR)** per `tesseract` direkt in die Zwischenablage
+  - **Dynamisch mitwachsende & schrumpfende Zeichenfläche:** Werden Elemente über den Screenshot-Rand hinaus gezogen oder platziert, wächst der Bereich live mit **Schachbrett-Transparenzhintergrund** mit (und schrumpft beim Zurückziehen oder Löschen wieder sauber zusammen); Export/Zwischenablage erhalten echte Transparenz
+  - **Aufgeräumte Editor-Oberfläche:** Eine klare obere Titel-/Aktionsleiste, eine **untere Stil- & Farbleiste** (Farbpalette linksbündig, Linien-/Schriftstärke, kontextuelle Verpixelungsstärke nur bei aktivem Werkzeug, Füllung, Rahmen, Drehen/Spiegeln sowie Zoom `-`/`100%`/`+` rechtsbündig) und iconabhängige Mindestfenstergröße auch bei sehr kleinen Screenshots
   - **Skalierbare Icon- & Button-Größen** (**Klein**, **Mittel**, **Groß**), **Auto-Copy** in die Wayland-Zwischenablage, **Zoom** (`Strg+Mausrad` / `-`, `100%`, `+`), **Rückgängig/Wiederholen** (`Strg+Z` / `Strg+Y`), Kopieren (`Strg+C`) und Exportieren (`Strg+S`).
 - **Einstellungen, Export & 17 europäische Sprachen:**
   - **Sprachen:** **Automatisch (Systemsprache)** plus **17 europäische Sprachen** (`English`, `Deutsch`, `Ελληνικά`, `Français`, `Español`, `Nederlands`, `Italiano`, `Português`, `Polski`, `Svenska`, `Dansk`, `Norsk`, `Suomi`, `Čeština`, `Magyar`, `Română`, `Українська`) mit sofortigem Live-Wechsel in den Einstellungen.
   - **Export & Dateinamen:** Wahl zwischen **PNG (Verlustfrei)** und **JPEG (Kleinere Datei)** (mit automatischem Alpha-Blending auf Weiß), Standard-Dateinamensmuster `<year>-<month>-<day>_<hour>-<minute>-<second>_Screenshot` (weitere Platzhalter: `<width>`, `<height>`), Standardordner (`~/Bilder/VeloShot` bzw. `~/Pictures/VeloShot`) und Verlaufs-Limit (`1..=200`).
-  - **Desktop-Tastenkürzel & Autostart:** Automatische Erkennung und Einrichtung für **GNOME** (`gsettings`), **KDE Plasma**, **XFCE** und **Sway** inkl. komfortablem Schalter für die `Druck`-Taste sowie **Autostart beim Anmelden** (`~/.config/autostart`).
+  - **Desktop-Tastenkürzel & Autostart:** Natives **Wayland-`GlobalShortcuts`-Portal** (funktioniert unter GNOME/KDE und im strikten Snap-Paket) sowie automatische Erkennung und Einrichtung für **GNOME** (`gsettings`), **KDE Plasma**, **XFCE** und **Sway** inkl. komfortablem Schalter für die `Druck`-Taste und **Autostart beim Anmelden** (`~/.config/autostart`).
 
 ### Systemvoraussetzungen (Ubuntu)
 
@@ -119,11 +121,13 @@ A fast, fluid screenshot tool written in **Rust** with **GTK4 + Libadwaita**, sp
   - **Rectangle** (`1`), **Arrow** (`2`), **Circle / Ellipse** (`3`), **Highlighter** (`4`), **Freehand** (`5`), **Numbered Steps 1-2-3** (`6`)
   - **Text** (`7`), **Speech Bubble** (`8`), **Pixelate / Redact** (`9`), **Spotlight** (`0`), **Crop** (`C`)
   - **Background Fills** for shapes/text/bubbles, **Rotate 90° & Flip**, **Beautify Frame** (gradient backdrop, rounded corners, drop shadow), and optional offline **OCR** (`tesseract` text extraction to clipboard)
+  - **Live-Growing & Shrinking Transparent Canvas:** Dragging or placing annotations outside the screenshot edge dynamically expands the canvas live with a **checkerboard transparency background** (and shrinks back automatically when moved inward or deleted), exporting true alpha transparency
+  - **Clean Editor Layout:** Single top header bar for actions/title paired with a **bottom color, style & zoom bar** (left-aligned color palette, stroke/font size, contextual pixelation strength shown only when Pixelate is active, fill, Beautify frame, rotate/flip, and right-aligned zoom `-`/`100%`/`+`) plus icon-size-aware minimum window size so controls never clip on tiny captures
   - **Scalable Icon & Button Sizes** (**Small**, **Medium**, **Large**), **Auto-copy to Wayland Clipboard**, **Zoom** (`Ctrl+Scroll` / `-`, `100%`, `+`), **Undo/Redo** (`Ctrl+Z` / `Ctrl+Y`), clipboard copy (`Ctrl+C`), and export (`Ctrl+S`).
 - **Preferences, Export & 17 European Languages:**
   - **Languages:** **Auto (System Locale)** plus **17 European languages** (`English`, `Deutsch`, `Ελληνικά`, `Français`, `Español`, `Nederlands`, `Italiano`, `Português`, `Polski`, `Svenska`, `Dansk`, `Norsk`, `Suomi`, `Čeština`, `Magyar`, `Română`, `Українська`) with instant live switching in Preferences.
   - **Export & Naming:** Choose between **PNG (Lossless)** and **JPEG (Smaller file)** (with automatic alpha compositing onto white), date-first default filename pattern `<year>-<month>-<day>_<hour>-<minute>-<second>_Screenshot` (plus `<width>`, `<height>`), custom save folder (defaults to `~/Pictures/VeloShot` / `~/Bilder/VeloShot`), and history limit (`1..=200`).
-  - **Desktop Shortcuts & Autostart:** Automatic detection and configuration for **GNOME** (`gsettings`), **KDE Plasma**, **XFCE**, and **Sway**, including a one-click `Print` key redirect toggle and **Start automatically at login** (`~/.config/autostart`).
+  - **Desktop Shortcuts & Autostart:** Native **Wayland `GlobalShortcuts` portal** support (works on GNOME/KDE and inside strict Snap confinement) plus automatic detection and configuration for **GNOME** (`gsettings`), **KDE Plasma**, **XFCE**, and **Sway**, including a one-click `Print` key redirect toggle and **Start automatically at login** (`~/.config/autostart`).
 
 ### System Prerequisites (Ubuntu)
 

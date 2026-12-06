@@ -20,6 +20,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.2.0" date="2026-12-06">
+      <description>
+        <p>Wayland-GlobalShortcuts-Portal mit automatischem Re-Arming nach Neustart/Anmeldung, mitwachsende transparente Editor-Zeichenfläche, neue untere Farb-/Stil-Leiste mit kontextueller Verpixelungsstärke, kompaktere Portal-Tastenkürzel-Einstellungen, schlichtes 2-Farben-Tray-Icon und eigenständiges Einstellungsfenster.</p>
+      </description>
+    </release>
     <release version="0.1.2" date="2026-11-28">
       <description>
         <p>Start unter strenger Snap-Abschottung über privaten Unix-Socket statt D-Bus-Name-Ownership behoben und Berechtigungsdialog automatisch passend skaliert.</p>

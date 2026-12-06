@@ -8,14 +8,22 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
+use ashpd::desktop::Session;
+use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut, Shortcut, ShortcutsChanged};
+use futures_util::{Stream, StreamExt};
 
 use crate::i18n::tr;
 
 const GNOME_SCHEMA: &str = "org.gnome.settings-daemon.plugins.media-keys";
 const GNOME_KEY: &str = "custom-keybindings";
 const GNOME_SHELL_KEYBINDINGS: &str = "org.gnome.shell.keybindings";
+const GNOME_GLOBAL_SHORTCUTS_DCONF_KEY: &str =
+    "/org/gnome/settings-daemon/global-shortcuts/io.github.konnospb.VeloShot/shortcuts";
 const PATH_CAPTURE: &str =
     "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/veloshot-capture/";
 const PATH_HISTORY: &str =
@@ -98,9 +106,28 @@ pub fn detect_desktop_from_vars(
     }
 }
 
-/// Returns `true` when running inside a strict Snap sandbox.
+fn is_veloshot_snap(
+    snap: Option<&std::ffi::OsStr>,
+    snap_name: Option<&str>,
+    current_exe: Option<&std::path::Path>,
+) -> bool {
+    let Some(snap_dir) = snap.filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    if let Some(name) = snap_name.filter(|s| !s.is_empty())
+        && name != "veloshot"
+    {
+        return false;
+    }
+    current_exe.is_some_and(|exe| exe.starts_with(snap_dir))
+}
+
+/// Returns `true` only when VeloShot itself is running inside its Snap package.
 pub fn is_running_in_snap() -> bool {
-    env::var_os("SNAP").is_some()
+    let snap = env::var_os("SNAP");
+    let snap_name = env::var("SNAP_NAME").ok();
+    let exe = env::current_exe().ok();
+    is_veloshot_snap(snap.as_deref(), snap_name.as_deref(), exe.as_deref())
 }
 
 fn find_in_path(candidates: &[&'static str]) -> Option<&'static str> {
@@ -203,6 +230,413 @@ pub fn gtk_accel_to_sway(accel: &str) -> String {
         parts.push(key);
     }
     parts.join("+")
+}
+
+/// Converts a GTK accelerator (e.g. `<Super><Shift>h`) to XDG GlobalShortcuts trigger format (`LOGO+SHIFT+h`).
+pub fn gtk_accel_to_xdg(accel: &str) -> String {
+    let (mods, key) = split_gtk_accel(accel);
+    let mut parts: Vec<String> = mods
+        .into_iter()
+        .map(|m| match m.as_str() {
+            "super" | "meta" => "LOGO".to_string(),
+            "ctrl" | "control" | "primary" => "CTRL".to_string(),
+            "shift" => "SHIFT".to_string(),
+            "alt" => "ALT".to_string(),
+            "caps" => "CAPS".to_string(),
+            "num" => "NUM".to_string(),
+            other => other.to_ascii_uppercase(),
+        })
+        .collect();
+    if !key.is_empty() {
+        parts.push(key);
+    }
+    parts.join("+")
+}
+
+/// Shortcut triggers emitted by `org.freedesktop.portal.GlobalShortcuts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortalShortcutEvent {
+    Capture,
+    History,
+}
+
+enum PortalShortcutRequest {
+    Bind {
+        capture_binding: String,
+        history_binding: String,
+        reply: async_channel::Sender<Result<String>>,
+    },
+}
+
+static PORTAL_CMD_TX: OnceLock<async_channel::Sender<PortalShortcutRequest>> = OnceLock::new();
+static PORTAL_AVAILABLE: AtomicBool = AtomicBool::new(false);
+static PORTAL_TRIGGERS: OnceLock<Mutex<(Option<String>, Option<String>)>> = OnceLock::new();
+
+fn portal_triggers_lock() -> &'static Mutex<(Option<String>, Option<String>)> {
+    PORTAL_TRIGGERS.get_or_init(|| Mutex::new((None, None)))
+}
+
+fn update_cached_portal_triggers(shortcuts: &[Shortcut]) {
+    let mut cap = None;
+    let mut hist = None;
+    for sc in shortcuts {
+        let trigger = sc.trigger_description().trim();
+        if trigger.is_empty() {
+            continue;
+        }
+        match sc.id() {
+            "capture" => cap = Some(trigger.to_string()),
+            "history" => hist = Some(trigger.to_string()),
+            _ => {}
+        }
+    }
+    if let Ok(mut guard) = portal_triggers_lock().lock() {
+        *guard = (cap, hist);
+    }
+}
+
+fn format_portal_triggers(cap: Option<&str>, hist: Option<&str>) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(t) = cap.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("{}: {t}", tr("Aufnahme", "Capture")));
+    }
+    if let Some(t) = hist.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("{}: {t}", tr("Karussell", "Carousel")));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// Returns `true` when the desktop's XDG `GlobalShortcuts` portal is active.
+pub fn is_portal_shortcuts_available() -> bool {
+    PORTAL_AVAILABLE.load(Ordering::Relaxed)
+}
+
+/// Returns a localized summary of shortcuts currently registered in the portal, if any.
+pub fn portal_shortcut_summary() -> Option<String> {
+    let guard = portal_triggers_lock().lock().ok()?;
+    format_portal_triggers(guard.0.as_deref(), guard.1.as_deref())
+}
+
+fn build_xdg_shortcuts_for_ids(
+    capture_binding: &str,
+    history_binding: &str,
+    ids: &[&str],
+) -> Vec<NewShortcut> {
+    let mut shortcuts = Vec::new();
+    if ids.contains(&"capture") {
+        let cap_xdg = gtk_accel_to_xdg(capture_binding);
+        let mut cap = NewShortcut::new(
+            "capture",
+            tr("VeloShot: Bereich aufnehmen", "VeloShot: Capture Region"),
+        );
+        if !cap_xdg.is_empty() {
+            cap = cap.preferred_trigger(cap_xdg.as_str());
+        }
+        shortcuts.push(cap);
+    }
+    if ids.contains(&"history") {
+        let hist_xdg = gtk_accel_to_xdg(history_binding);
+        let mut hist = NewShortcut::new(
+            "history",
+            tr(
+                "VeloShot: Verlaufs-Karussell öffnen",
+                "VeloShot: Open Carousel History",
+            ),
+        );
+        if !hist_xdg.is_empty() {
+            hist = hist.preferred_trigger(hist_xdg.as_str());
+        }
+        shortcuts.push(hist);
+    }
+    shortcuts
+}
+
+fn build_xdg_shortcuts(capture_binding: &str, history_binding: &str) -> Vec<NewShortcut> {
+    build_xdg_shortcuts_for_ids(capture_binding, history_binding, &["capture", "history"])
+}
+
+fn parse_gnome_portal_shortcut_ids(raw: &str) -> Vec<&'static str> {
+    let mut ids = Vec::new();
+    if raw.contains("'capture'") {
+        ids.push("capture");
+    }
+    if raw.contains("'history'") {
+        ids.push("history");
+    }
+    ids
+}
+
+fn gnome_saved_portal_shortcut_ids() -> Option<Vec<&'static str>> {
+    if is_running_in_snap() || detect_desktop_env() != DesktopEnv::Gnome {
+        return None;
+    }
+    let output = Command::new("dconf")
+        .args(["read", GNOME_GLOBAL_SHORTCUTS_DCONF_KEY])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&output.stdout);
+    Some(parse_gnome_portal_shortcut_ids(raw.trim()))
+}
+
+fn persist_portal_shortcuts_configured() {
+    let mut cfg = crate::config::AppConfig::load();
+    if !cfg.portal_shortcuts_configured {
+        cfg.portal_shortcuts_configured = true;
+        let _ = cfg.save();
+    }
+}
+
+fn session_matches_handle(
+    session: Option<&Session<'_, GlobalShortcuts<'_>>>,
+    handle: &str,
+) -> bool {
+    let expected_dbg = format!("Session({handle:?})");
+    session.is_some_and(|s| format!("{s:?}") == expected_dbg)
+}
+
+type ShortcutsChangedStream<'a> =
+    std::pin::Pin<Box<dyn Stream<Item = ShortcutsChanged> + Send + 'a>>;
+
+async fn next_shortcuts_changed(
+    stream: &mut Option<ShortcutsChangedStream<'_>>,
+) -> ShortcutsChanged {
+    if let Some(s) = stream.as_mut()
+        && let Some(changed) = s.next().await
+    {
+        return changed;
+    }
+    *stream = None;
+    std::future::pending().await
+}
+
+fn format_bound_shortcuts_summary(
+    bound: &ashpd::desktop::global_shortcuts::BindShortcuts,
+) -> String {
+    let triggers: Vec<String> = bound
+        .shortcuts()
+        .iter()
+        .filter(|s| !s.trigger_description().trim().is_empty())
+        .map(|s| format!("{} ({})", s.description(), s.trigger_description()))
+        .collect();
+    if triggers.is_empty() {
+        tr(
+            "Portal-Tastenkürzel aktualisiert",
+            "Portal shortcuts updated",
+        )
+        .to_string()
+    } else {
+        format!(
+            "{}: {}",
+            tr("Portal-Tastenkürzel gespeichert", "Portal shortcuts saved"),
+            triggers.join(", ")
+        )
+    }
+}
+
+/// Starts the background XDG `GlobalShortcuts` listener and host-portal app registration.
+pub fn spawn_portal_shortcuts() -> async_channel::Receiver<PortalShortcutEvent> {
+    let (event_tx, event_rx) = async_channel::unbounded();
+    let (cmd_tx, cmd_rx) = async_channel::unbounded();
+    let _ = PORTAL_CMD_TX.set(cmd_tx);
+
+    crate::capture::tokio_runtime().spawn(async move {
+        const STARTUP_RETRY_DELAYS_MS: [u64; 5] = [500, 1000, 2000, 4000, 6000];
+
+        let cfg = crate::config::AppConfig::load();
+        let startup_rebind = match gnome_saved_portal_shortcut_ids() {
+            Some(ids) => {
+                build_xdg_shortcuts_for_ids(&cfg.capture_shortcut, &cfg.history_shortcut, &ids)
+            }
+            None if cfg.portal_shortcuts_configured => {
+                build_xdg_shortcuts(&cfg.capture_shortcut, &cfg.history_shortcut)
+            }
+            None => Vec::new(),
+        };
+
+        let mut portal = None;
+        let mut session = None;
+        let mut activated_stream = None;
+        let mut shortcuts_changed_stream: Option<ShortcutsChangedStream<'_>> = None;
+
+        for attempt in 0..=STARTUP_RETRY_DELAYS_MS.len() {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_millis(STARTUP_RETRY_DELAYS_MS[attempt - 1]))
+                    .await;
+            }
+
+            if let Ok(app_id) = crate::config::APP_ID.parse() {
+                let _ = ashpd::register_host_app(app_id).await;
+            }
+
+            let Ok(p) = GlobalShortcuts::new().await else {
+                continue;
+            };
+            let Ok(act) = p.receive_activated().await else {
+                continue;
+            };
+            let changed_opt: Option<ShortcutsChangedStream<'_>> = p
+                .receive_shortcuts_changed()
+                .await
+                .ok()
+                .map(|s| Box::pin(s) as ShortcutsChangedStream<'_>);
+
+            let Ok(sess) = p.create_session().await else {
+                continue;
+            };
+
+            PORTAL_AVAILABLE.store(true, Ordering::Relaxed);
+
+            // In GNOME 50, ListShortcuts only reports shortcuts bound in the current session
+            // (always empty after login/reboot) and GrabAccelerators only runs after BindShortcuts.
+            let mut ready = false;
+            if !startup_rebind.is_empty() {
+                if let Ok(bind_req) = p.bind_shortcuts(&sess, &startup_rebind, None).await {
+                    match bind_req.response() {
+                        Ok(bound) => {
+                            update_cached_portal_triggers(bound.shortcuts());
+                            if !bound.shortcuts().is_empty() {
+                                persist_portal_shortcuts_configured();
+                            }
+                            ready = true;
+                        }
+                        Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => {
+                            ready = true;
+                        }
+                        Err(_) => {}
+                    }
+                }
+            } else {
+                if let Ok(req) = p.list_shortcuts(&sess).await
+                    && let Ok(list) = req.response()
+                {
+                    update_cached_portal_triggers(list.shortcuts());
+                }
+                ready = true;
+            }
+
+            if ready || attempt == STARTUP_RETRY_DELAYS_MS.len() {
+                portal = Some(p);
+                session = Some(sess);
+                activated_stream = Some(act);
+                shortcuts_changed_stream = changed_opt;
+                break;
+            }
+
+            let _ = sess.close().await;
+        }
+
+        let (Some(portal), Some(activated_stream)) = (portal, activated_stream) else {
+            while let Ok(PortalShortcutRequest::Bind { reply, .. }) = cmd_rx.recv().await {
+                let _ = reply
+                    .send(Err(anyhow!(tr(
+                        "Wayland-Portal für globale Tastenkürzel auf diesem Desktop nicht verfügbar",
+                        "Wayland GlobalShortcuts portal is not available on this desktop",
+                    ))))
+                    .await;
+            }
+            return;
+        };
+
+        let mut activated = std::pin::pin!(activated_stream);
+
+        loop {
+            tokio::select! {
+                Some(ev) = activated.next() => {
+                    if session_matches_handle(session.as_ref(), ev.session_handle().as_str()) {
+                        match ev.shortcut_id() {
+                            "capture" => {
+                                let _ = event_tx.try_send(PortalShortcutEvent::Capture);
+                            }
+                            "history" => {
+                                let _ = event_tx.try_send(PortalShortcutEvent::History);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                changed = next_shortcuts_changed(&mut shortcuts_changed_stream) => {
+                    if session_matches_handle(session.as_ref(), changed.session_handle().as_str()) {
+                        update_cached_portal_triggers(changed.shortcuts());
+                    }
+                }
+                msg = cmd_rx.recv() => {
+                    let Ok(PortalShortcutRequest::Bind {
+                        capture_binding,
+                        history_binding,
+                        reply,
+                    }) = msg else {
+                        break;
+                    };
+                    if let Some(old) = session.take() {
+                        let _ = old.close().await;
+                    }
+                    let new_session = match portal.create_session().await {
+                        Ok(s) => s,
+                        Err(err) => {
+                            let _ = reply.send(Err(err.into())).await;
+                            continue;
+                        }
+                    };
+                    let new_shortcuts = build_xdg_shortcuts(&capture_binding, &history_binding);
+                    let res = match portal
+                        .bind_shortcuts(&new_session, &new_shortcuts, None)
+                        .await
+                    {
+                        Ok(req) => match req.response() {
+                            Ok(bound) => {
+                                update_cached_portal_triggers(bound.shortcuts());
+                                if !bound.shortcuts().is_empty() {
+                                    persist_portal_shortcuts_configured();
+                                }
+                                if !is_running_in_snap() && detect_desktop_env() == DesktopEnv::Gnome
+                                {
+                                    let _ = remove_gnome_custom_bindings_only();
+                                }
+                                Ok(format_bound_shortcuts_summary(&bound))
+                            }
+                            Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => {
+                                Ok(tr(
+                                    "Portal-Einrichtung abgebrochen",
+                                    "Portal shortcut setup cancelled",
+                                )
+                                .to_string())
+                            }
+                            Err(err) => Err(err.into()),
+                        },
+                        Err(err) => Err(err.into()),
+                    };
+                    session = Some(new_session);
+                    let _ = reply.send(res).await;
+                }
+            }
+        }
+    });
+
+    event_rx
+}
+
+/// Opens the desktop's interactive XDG `GlobalShortcuts` configuration dialog.
+pub fn request_portal_shortcut_bind(
+    capture_binding: &str,
+    history_binding: &str,
+) -> async_channel::Receiver<Result<String>> {
+    let (reply_tx, reply_rx) = async_channel::bounded(1);
+    if let Some(tx) = PORTAL_CMD_TX.get() {
+        let _ = tx.try_send(PortalShortcutRequest::Bind {
+            capture_binding: capture_binding.to_string(),
+            history_binding: history_binding.to_string(),
+            reply: reply_tx.clone(),
+        });
+    } else {
+        let _ = reply_tx.try_send(Err(anyhow!(tr(
+            "Wayland-Portal für globale Tastenkürzel auf diesem Desktop nicht verfügbar",
+            "Wayland GlobalShortcuts portal is not available on this desktop",
+        ))));
+    }
+    reply_rx
 }
 
 /// Formats a drop-in Sway config snippet for VeloShot bindings.
@@ -419,24 +853,69 @@ pub fn remove_app_keybinding_paths(paths: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Restores GNOME's built-in `Print` screenshot shortcut (`show-screenshot-ui`) and removes our custom keybindings.
-pub fn restore_gnome_default_print_shortcut() -> Result<String> {
+/// Removes VeloShot's legacy GNOME custom keybindings without touching `show-screenshot-ui`.
+pub fn remove_gnome_custom_bindings_only() -> Result<()> {
     if is_running_in_snap() {
-        return Ok(snap_redirect_notice(DesktopEnv::Gnome));
+        return Ok(());
     }
-
     let existing = read_gsettings_array(GNOME_SCHEMA, GNOME_KEY)?;
     let remaining = remove_app_keybinding_paths(&existing);
-    let formatted_array = format_gsettings_str_array(&remaining);
-    run_gsettings(&["set", GNOME_SCHEMA, GNOME_KEY, &formatted_array])?;
-
+    if remaining.len() != existing.len() {
+        let formatted_array = format_gsettings_str_array(&remaining);
+        run_gsettings(&["set", GNOME_SCHEMA, GNOME_KEY, &formatted_array])?;
+    }
     for path in [PATH_CAPTURE, PATH_HISTORY] {
         let rel_schema = format!("{GNOME_SCHEMA}.custom-keybinding:{path}");
         for key in ["name", "command", "binding"] {
             let _ = run_gsettings(&["reset", &rel_schema, key]);
         }
     }
+    Ok(())
+}
 
+/// Returns `true` when GNOME's built-in `Print` screenshot UI is currently disabled.
+pub fn is_gnome_default_print_disabled() -> bool {
+    if is_running_in_snap() {
+        return false;
+    }
+    read_gsettings_array(GNOME_SHELL_KEYBINDINGS, "show-screenshot-ui").is_ok_and(|v| v.is_empty())
+}
+
+/// Enables or disables GNOME's built-in `Print` screenshot UI while keeping custom keybindings clean.
+pub fn set_gnome_default_print_disabled(disabled: bool) -> Result<String> {
+    if is_running_in_snap() {
+        return Ok(snap_redirect_notice(DesktopEnv::Gnome));
+    }
+    if disabled {
+        run_gsettings(&[
+            "set",
+            GNOME_SHELL_KEYBINDINGS,
+            "show-screenshot-ui",
+            "@as []",
+        ])?;
+        let _ = remove_gnome_custom_bindings_only();
+        Ok(tr(
+            "System-Screenshot auf Druck deaktiviert",
+            "System screenshot on Print disabled",
+        )
+        .to_string())
+    } else {
+        run_gsettings(&["reset", GNOME_SHELL_KEYBINDINGS, "show-screenshot-ui"])?;
+        Ok(tr(
+            "GNOME-Standard-Screenshot (Druck-Taste) wiederhergestellt",
+            "GNOME default screenshot shortcut (Print) restored",
+        )
+        .to_string())
+    }
+}
+
+/// Restores GNOME's built-in `Print` screenshot shortcut (`show-screenshot-ui`) and removes our custom keybindings.
+pub fn restore_gnome_default_print_shortcut() -> Result<String> {
+    if is_running_in_snap() {
+        return Ok(snap_redirect_notice(DesktopEnv::Gnome));
+    }
+
+    remove_gnome_custom_bindings_only()?;
     run_gsettings(&["reset", GNOME_SHELL_KEYBINDINGS, "show-screenshot-ui"])?;
     Ok(tr(
         "GNOME-Standard-Screenshot (Druck-Taste) wiederhergestellt",
@@ -873,8 +1352,81 @@ mod tests {
         assert_eq!(gtk_accel_to_sway("<Super><Shift>h"), "$mod+Shift+h");
         assert_eq!(gtk_accel_to_sway("<Ctrl><Alt>p"), "Ctrl+Mod1+p");
 
+        assert_eq!(gtk_accel_to_xdg("Print"), "Print");
+        assert_eq!(gtk_accel_to_xdg("<Super><Shift>h"), "LOGO+SHIFT+h");
+        assert_eq!(gtk_accel_to_xdg("<Ctrl><Alt>p"), "CTRL+ALT+p");
+        assert_eq!(
+            gtk_accel_to_xdg("<Control><Shift>Print"),
+            "CTRL+SHIFT+Print"
+        );
+
         let snippet = format_sway_snippet("/usr/bin/veloshot", "Print", "<Super><Shift>h");
         assert!(snippet.contains("bindsym Print exec /usr/bin/veloshot capture"));
         assert!(snippet.contains("bindsym $mod+Shift+h exec /usr/bin/veloshot history"));
+    }
+
+    #[test]
+    fn snap_detection_ignores_inherited_parent_snap_env() {
+        use std::ffi::OsStr;
+        use std::path::Path;
+
+        assert!(!is_veloshot_snap(
+            None,
+            None,
+            Some(Path::new("/usr/local/bin/veloshot"))
+        ));
+        assert!(is_veloshot_snap(
+            Some(OsStr::new("/snap/veloshot/2")),
+            Some("veloshot"),
+            Some(Path::new("/snap/veloshot/2/bin/veloshot"))
+        ));
+        assert!(!is_veloshot_snap(
+            Some(OsStr::new("/snap/antigravity-ide-snap/19")),
+            Some("antigravity-ide-snap"),
+            Some(Path::new("/home/u/.local/bin/veloshot"))
+        ));
+        assert!(!is_veloshot_snap(
+            Some(OsStr::new("/snap/veloshot/2")),
+            Some("veloshot"),
+            Some(Path::new("/home/u/.local/bin/veloshot"))
+        ));
+    }
+
+    #[test]
+    fn format_portal_triggers_summary() {
+        crate::i18n::set_language(crate::config::Language::En);
+        assert_eq!(format_portal_triggers(None, None), None);
+        assert_eq!(format_portal_triggers(Some("  "), Some("")), None);
+        assert_eq!(
+            format_portal_triggers(Some("Print"), None).as_deref(),
+            Some("Capture: Print")
+        );
+        assert_eq!(
+            format_portal_triggers(Some("Print"), Some("Shift+Super+H")).as_deref(),
+            Some("Capture: Print · Carousel: Shift+Super+H")
+        );
+    }
+
+    #[test]
+    fn gnome_portal_shortcut_id_parsing_and_filtered_build() {
+        assert!(parse_gnome_portal_shortcut_ids("").is_empty());
+        assert_eq!(
+            parse_gnome_portal_shortcut_ids(
+                "[('capture', {'shortcuts': <['Print']>, 'description': <'VeloShot'>})]"
+            ),
+            vec!["capture"]
+        );
+        assert_eq!(
+            parse_gnome_portal_shortcut_ids(
+                "[('capture', {'shortcuts': <['Print']>}), ('history', {'shortcuts': <['<Shift><Super>h']>})]"
+            ),
+            vec!["capture", "history"]
+        );
+
+        let filtered = build_xdg_shortcuts_for_ids("Print", "<Super><Shift>h", &["capture"]);
+        assert_eq!(filtered.len(), 1);
+        let debug_repr = format!("{filtered:?}");
+        assert!(debug_repr.contains("\"capture\""));
+        assert!(!debug_repr.contains("\"history\""));
     }
 }

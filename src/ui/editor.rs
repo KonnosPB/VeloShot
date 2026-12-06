@@ -5,14 +5,14 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gtk4::{cairo, gdk, glib, prelude::*};
+use gtk4::{cairo, gdk, glib, graphene, prelude::*};
 use image::RgbaImage;
 use libadwaita as adw;
 
 use crate::annotations::{
-    Annotation, AnnotationStack, AnnotationTool, BeautifyStyle, Color, apply_all_blurs,
-    draw_beautify_backdrop_and_clip, draw_rounded_rect, draw_selection_box,
-    draw_vector_annotations, expand_image_to_fit_bounds, normalize_rect,
+    Annotation, AnnotationStack, AnnotationTool, BeautifyStyle, CANVAS_EXPAND_MARGIN, CanvasBounds,
+    Color, apply_all_blurs, compute_canvas_bounds, draw_beautify_backdrop_and_clip,
+    draw_rounded_rect, draw_selection_box, draw_vector_annotations, normalize_rect,
     render_final_image_with_beautify, rgba_to_cairo_surface,
 };
 use crate::capture::crop_region;
@@ -45,10 +45,14 @@ struct EditorState {
     crop_preview: Option<(f64, f64, f64, f64)>,
     freehand_points: Vec<(f64, f64)>,
     blurred_surface: cairo::ImageSurface,
+    last_canvas_bounds: CanvasBounds,
     drag_start: Option<(f64, f64)>,
+    drag_start_widget: Option<(f64, f64)>,
+    drag_start_scrolled: Option<(f64, f64)>,
     selected_index: Option<usize>,
     move_last_pos: Option<(f64, f64)>,
     dragging_tail: bool,
+    move_undo_pushed: bool,
 }
 
 impl EditorState {
@@ -112,59 +116,89 @@ impl EditorState {
         }
     }
 
+    fn canvas_bounds(&self) -> CanvasBounds {
+        compute_canvas_bounds(
+            self.base_img.width() as f64,
+            self.base_img.height() as f64,
+            &self.stack.items,
+            self.preview.as_ref(),
+            CANVAS_EXPAND_MARGIN,
+        )
+    }
+
     fn widget_to_image(&self, wx: f64, wy: f64) -> (f64, f64) {
         let pad = self.beautify.padding();
-        (wx / self.zoom - pad, wy / self.zoom - pad)
+        let bounds = self.last_canvas_bounds;
+        (
+            wx / self.zoom - pad - bounds.ext_left,
+            wy / self.zoom - pad - bounds.ext_top,
+        )
+    }
+
+    fn image_to_widget(&self, ix: f64, iy: f64) -> (f64, f64) {
+        let pad = self.beautify.padding();
+        let bounds = self.last_canvas_bounds;
+        (
+            (ix + pad + bounds.ext_left) * self.zoom,
+            (iy + pad + bounds.ext_top) * self.zoom,
+        )
+    }
+
+    fn drag_offset(
+        &self,
+        area: &gtk4::DrawingArea,
+        scrolled: &gtk4::ScrolledWindow,
+        wox: f64,
+        woy: f64,
+    ) -> (f64, f64) {
+        if let (Some((wx0, wy0)), Some((scx0, scy0))) =
+            (self.drag_start_widget, self.drag_start_scrolled)
+            && let Some(cur_sc) = area.compute_point(
+                scrolled,
+                &graphene::Point::new((wx0 + wox) as f32, (wy0 + woy) as f32),
+            )
+        {
+            (cur_sc.x() as f64 - scx0, cur_sc.y() as f64 - scy0)
+        } else {
+            (wox, woy)
+        }
     }
 
     fn canvas_dimensions(&self) -> (i32, i32) {
         let pad = self.beautify.padding() * 2.0;
-        let w = ((self.base_img.width() as f64 + pad) * self.zoom)
-            .round()
-            .max(100.0) as i32;
-        let h = ((self.base_img.height() as f64 + pad) * self.zoom)
-            .round()
-            .max(100.0) as i32;
+        let bounds = self.canvas_bounds();
+        let w = ((bounds.total_w + pad) * self.zoom).round().max(100.0) as i32;
+        let h = ((bounds.total_h + pad) * self.zoom).round().max(100.0) as i32;
         (w, h)
     }
+}
 
-    fn expand_canvas_for_bubble(&mut self, index: usize, push_undo: bool) -> bool {
-        let Some((min_x, min_y, max_x, max_y)) = self
-            .stack
-            .items
-            .get(index)
-            .and_then(|a| a.speech_bubble_bounds())
-        else {
-            return false;
+fn draw_transparency_checkerboard(cr: &cairo::Context, w: f64, h: f64) {
+    let tile = 12_i32;
+    let size = tile * 2;
+    let Ok(pat_surf) = cairo::ImageSurface::create(cairo::Format::Rgb24, size, size) else {
+        return;
+    };
+    {
+        let Ok(pcr) = cairo::Context::new(&pat_surf) else {
+            return;
         };
-        let pre_snap = if push_undo {
-            Some(self.current_snapshot())
-        } else {
-            None
-        };
-        if let Some(expanded) = expand_image_to_fit_bounds(
-            &self.base_img,
-            &mut self.stack.items,
-            min_x,
-            min_y,
-            max_x,
-            max_y,
-            16.0,
-        ) {
-            if let Some(snap) = pre_snap {
-                if self.undo_snapshots.len() >= 40 {
-                    self.undo_snapshots.remove(0);
-                }
-                self.undo_snapshots.push(snap);
-                self.redo_snapshots.clear();
-            }
-            self.base_img = expanded;
-            self.rebuild_blurred_surface();
-            true
-        } else {
-            false
-        }
+        pcr.set_source_rgb(0.58, 0.60, 0.64);
+        let _ = pcr.paint();
+        pcr.set_source_rgb(0.40, 0.42, 0.46);
+        pcr.rectangle(tile as f64, 0.0, tile as f64, tile as f64);
+        pcr.rectangle(0.0, tile as f64, tile as f64, tile as f64);
+        let _ = pcr.fill();
     }
+    let pattern = cairo::SurfacePattern::create(&pat_surf);
+    pattern.set_extend(cairo::Extend::Repeat);
+    pattern.set_filter(cairo::Filter::Nearest);
+    let _ = cr.save();
+    cr.rectangle(0.0, 0.0, w, h);
+    cr.clip();
+    let _ = cr.set_source(&pattern);
+    let _ = cr.paint();
+    let _ = cr.restore();
 }
 
 /// Opens the annotation editor for `image` (optionally linked to a `HistoryItem`).
@@ -197,10 +231,21 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         crop_preview: None,
         freehand_points: Vec::new(),
         blurred_surface: initial_surface,
+        last_canvas_bounds: CanvasBounds {
+            ext_left: 0.0,
+            ext_top: 0.0,
+            ext_right: 0.0,
+            ext_bottom: 0.0,
+            total_w: img_w as f64,
+            total_h: img_h as f64,
+        },
         drag_start: None,
+        drag_start_widget: None,
+        drag_start_scrolled: None,
         selected_index: None,
         move_last_pos: None,
         dragging_tail: false,
+        move_undo_pushed: false,
     }));
     let syncing_controls = Rc::new(Cell::new(false));
 
@@ -208,15 +253,22 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
     let main_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     toast_overlay.set_child(Some(&main_box));
 
+    let icon_size = state.config.borrow().editor_icon_size;
+    let (min_w, default_min_h, hard_min_h) = match icon_size {
+        crate::config::EditorIconSize::Small => (920, 560, 520),
+        crate::config::EditorIconSize::Medium => (940, 700, 680),
+        crate::config::EditorIconSize::Large => (960, 860, 720),
+    };
+
     let window = adw::ApplicationWindow::builder()
         .application(&state.app)
         .title("Editor — VeloShot")
-        .default_width((img_w + 160).clamp(940, 1420))
-        .default_height((img_h + 210).clamp(620, 920))
+        .default_width((img_w + 160).clamp(min_w, 1420))
+        .default_height((img_h + 210).clamp(default_min_h, 960))
         .content(&toast_overlay)
         .build();
+    window.set_size_request(min_w, hard_min_h);
 
-    let icon_size = state.config.borrow().editor_icon_size;
     let hdr_px = icon_size.header_px();
     let tool_px = icon_size.tool_px();
     let tool_size_cls = icon_size.css_class();
@@ -314,12 +366,12 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
 
     let tool_group = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
+        .spacing(3)
         .valign(gtk4::Align::Start)
         .margin_top(sidebar_pad)
         .margin_bottom(sidebar_pad)
         .margin_start(sidebar_pad)
         .margin_end(sidebar_pad)
-        .css_classes(["linked"])
         .build();
 
     let select_btn = gtk4::ToggleButton::builder()
@@ -434,15 +486,15 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
     }
     tool_scroller.set_child(Some(&tool_group));
 
-    // --- Style & Effects Strip: Colors, Sizes, Beautify Frame, Rotate/Flip, Zoom ---
-    let subbar = gtk4::Box::builder()
+    // --- Bottom Color, Style & Zoom Strip (Variant A: clean single HeaderBar on top) ---
+    let bottom_bar = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .spacing(6)
         .margin_start(12)
         .margin_end(12)
-        .margin_top(3)
-        .margin_bottom(3)
-        .css_classes(["editor-subbar"])
+        .margin_top(4)
+        .margin_bottom(4)
+        .css_classes(["editor-subbar", "editor-bottom-bar"])
         .build();
 
     let mut swatch_buttons: Vec<(Color, gtk4::Button)> = Vec::new();
@@ -457,7 +509,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                 vec!["color-swatch", &swatch_cls]
             })
             .build();
-        subbar.append(&btn);
+        bottom_bar.append(&btn);
         swatch_buttons.push((*color, btn));
     }
 
@@ -502,10 +554,10 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         });
     }
 
-    subbar.append(&gtk4::Separator::new(gtk4::Orientation::Vertical));
+    bottom_bar.append(&gtk4::Separator::new(gtk4::Orientation::Vertical));
     let size_icon = icons::icon_image("jas-stroke-width", 20);
     size_icon.set_tooltip_text(Some(tr("Linien- & Schriftstärke", "Stroke & font size")));
-    subbar.append(&size_icon);
+    bottom_bar.append(&size_icon);
     let size_spin = gtk4::SpinButton::with_range(1.0, 64.0, 1.0);
     size_spin.set_value(4.0);
     size_spin.set_valign(gtk4::Align::Center);
@@ -531,11 +583,16 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
             }
         });
     }
-    subbar.append(&size_spin);
+    bottom_bar.append(&size_spin);
 
+    let blur_box = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(6)
+        .visible(false)
+        .build();
     let blur_icon = icons::icon_image("jas-blur", 20);
     blur_icon.set_tooltip_text(Some(tr("Verpixelungsstärke", "Pixelation strength")));
-    subbar.append(&blur_icon);
+    blur_box.append(&blur_icon);
     let blur_spin = gtk4::SpinButton::with_range(6.0, 48.0, 2.0);
     blur_spin.set_value(14.0);
     blur_spin.set_valign(gtk4::Align::Center);
@@ -564,7 +621,8 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
             }
         });
     }
-    subbar.append(&blur_spin);
+    blur_box.append(&blur_spin);
+    bottom_bar.append(&blur_box);
 
     fn update_swatch_picker_ui(
         chip: &gtk4::Box,
@@ -583,7 +641,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         chip.add_css_class(&format!("{prefix}{active_idx}"));
     }
 
-    subbar.append(&gtk4::Separator::new(gtk4::Orientation::Vertical));
+    bottom_bar.append(&gtk4::Separator::new(gtk4::Orientation::Vertical));
     let fill_tooltip = tr(
         "Hintergrundfarbe für Formen, Text & Sprechblasen (Standard: Transparent)",
         "Background fill for shapes, text & speech bubbles (default: Transparent)",
@@ -597,6 +655,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
     fill_btn_content.append(&fill_preview_chip);
 
     let fill_popover = gtk4::Popover::new();
+    fill_popover.set_position(gtk4::PositionType::Top);
     let fill_grid = gtk4::Grid::builder()
         .row_spacing(6)
         .column_spacing(6)
@@ -660,7 +719,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         .tooltip_text(fill_tooltip)
         .valign(gtk4::Align::Center)
         .build();
-    subbar.append(&fill_menu_btn);
+    bottom_bar.append(&fill_menu_btn);
 
     let frame_tooltip = tr(
         "Beautify-Rahmen (Verlauf-Hintergrund, abgerundete Ecken & Schatten)",
@@ -675,6 +734,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
     frame_btn_content.append(&frame_preview_chip);
 
     let frame_popover = gtk4::Popover::new();
+    frame_popover.set_position(gtk4::PositionType::Top);
     let frame_grid = gtk4::Grid::builder()
         .row_spacing(6)
         .column_spacing(6)
@@ -705,7 +765,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         .tooltip_text(frame_tooltip)
         .valign(gtk4::Align::Center)
         .build();
-    subbar.append(&frame_menu_btn);
+    bottom_bar.append(&frame_menu_btn);
 
     let transform_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
@@ -725,7 +785,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         .build();
     transform_box.append(&rotate_btn);
     transform_box.append(&flip_btn);
-    subbar.append(&transform_box);
+    bottom_bar.append(&transform_box);
 
     let zoom_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
@@ -749,8 +809,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
     zoom_box.append(&zoom_out_btn);
     zoom_box.append(&zoom_reset_btn);
     zoom_box.append(&zoom_in_btn);
-    subbar.append(&zoom_box);
-    main_box.append(&subbar);
+    bottom_bar.append(&zoom_box);
 
     // --- Canvas inside ScrolledWindow ---
     let scrolled = gtk4::ScrolledWindow::builder()
@@ -769,6 +828,8 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
     body_box.append(&gtk4::Separator::new(gtk4::Orientation::Vertical));
     body_box.append(&scrolled);
     main_box.append(&body_box);
+    main_box.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+    main_box.append(&bottom_bar);
 
     // Inline popover for Text / SpeechBubble text input
     let popover = gtk4::Popover::new();
@@ -835,17 +896,46 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
     let sync_canvas_size = {
         let ed = Rc::clone(&ed);
         let area = drawing_area.clone();
+        let scrolled = scrolled.clone();
         let zoom_reset_btn = zoom_reset_btn.clone();
         move || {
-            let st = ed.borrow();
-            let (cw, ch) = st.canvas_dimensions();
-            zoom_reset_btn.set_label(&format!("{}%", (st.zoom * 100.0).round() as u32));
-            drop(st);
+            let (cw, ch, d_left, d_top, zoom) = {
+                let mut st = ed.borrow_mut();
+                let new_bounds = st.canvas_bounds();
+                let d_left = new_bounds.ext_left - st.last_canvas_bounds.ext_left;
+                let d_top = new_bounds.ext_top - st.last_canvas_bounds.ext_top;
+                st.last_canvas_bounds = new_bounds;
+                let (cw, ch) = st.canvas_dimensions();
+                (cw, ch, d_left, d_top, st.zoom)
+            };
+            zoom_reset_btn.set_label(&format!("{}%", (zoom * 100.0).round() as u32));
             area.set_content_width(cw);
             area.set_content_height(ch);
+            if d_left.abs() > 0.001 {
+                let hadj = scrolled.hadjustment();
+                hadj.set_value((hadj.value() + d_left * zoom).max(0.0));
+            }
+            if d_top.abs() > 0.001 {
+                let vadj = scrolled.vadjustment();
+                vadj.set_value((vadj.value() + d_top * zoom).max(0.0));
+            }
             area.queue_draw();
         }
     };
+
+    let sync_blur_visibility = Rc::new({
+        let ed = Rc::clone(&ed);
+        let blur_box = blur_box.clone();
+        move || {
+            let st = ed.borrow();
+            let show = st.tool == AnnotationTool::Blur
+                || st
+                    .selected_index
+                    .and_then(|idx| st.stack.items.get(idx))
+                    .is_some_and(|ann| ann.current_blur_block_size().is_some());
+            blur_box.set_visible(show);
+        }
+    });
 
     // Beautify frame swatch clicks
     for (idx, btn) in frame_buttons_rc.iter().enumerate() {
@@ -911,7 +1001,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         scrolled.add_controller(scroll_zoom);
     }
 
-    // Draw func (handles Zoom, Beautify gradient + shadow, Base image, Annotations, Crop preview)
+    // Draw func (handles Zoom, Beautify gradient + shadow, Transparency checkerboard, Base image, Annotations, Crop preview)
     let ed_draw = Rc::clone(&ed);
     drawing_area.set_draw_func(move |_area, cr, _w, _h| {
         let Ok(st) = ed_draw.try_borrow() else {
@@ -919,20 +1009,36 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         };
         let img_w = st.base_img.width() as f64;
         let img_h = st.base_img.height() as f64;
+        let bounds = st.canvas_bounds();
         let pad = st.beautify.padding();
 
         let _ = cr.save();
         cr.scale(st.zoom, st.zoom);
 
         if pad > 0.0 {
-            let _ = draw_beautify_backdrop_and_clip(cr, st.beautify, img_w, img_h);
-            draw_rounded_rect(cr, pad, pad, img_w, img_h, 14.0);
+            let _ =
+                draw_beautify_backdrop_and_clip(cr, st.beautify, bounds.total_w, bounds.total_h);
+            draw_rounded_rect(cr, pad, pad, bounds.total_w, bounds.total_h, 14.0);
             cr.clip();
             cr.translate(pad, pad);
         }
 
-        let _ = cr.set_source_surface(&st.blurred_surface, 0.0, 0.0);
+        draw_transparency_checkerboard(cr, bounds.total_w, bounds.total_h);
+
+        let _ = cr.set_source_surface(&st.blurred_surface, bounds.ext_left, bounds.ext_top);
         let _ = cr.paint();
+
+        if bounds.is_expanded() {
+            let _ = cr.save();
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.35);
+            cr.set_line_width(1.0);
+            cr.set_dash(&[4.0, 4.0], 0.0);
+            cr.rectangle(bounds.ext_left + 0.5, bounds.ext_top + 0.5, img_w, img_h);
+            let _ = cr.stroke();
+            let _ = cr.restore();
+        }
+
+        cr.translate(bounds.ext_left, bounds.ext_top);
         let _ = draw_vector_annotations(cr, &st.stack.items, st.preview.as_ref(), img_w, img_h);
 
         if st.tool == AnnotationTool::Select
@@ -968,6 +1074,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         let ed = Rc::clone(&ed);
         let size_spin = size_spin.clone();
         let area = drawing_area.clone();
+        let sync_blur = Rc::clone(&sync_blur_visibility);
         btn.connect_toggled(move |b| {
             if b.is_active() {
                 let mut st = ed.borrow_mut();
@@ -979,6 +1086,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                 if let Some(sz) = default_size {
                     size_spin.set_value(sz);
                 }
+                sync_blur();
                 area.queue_draw();
             }
         });
@@ -1002,7 +1110,6 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         let pending_target = Rc::clone(&pending_target);
         let pop_entry = pop_entry.clone();
         let popover = popover.clone();
-        let area = drawing_area.clone();
         let sync_history_btns = sync_history_btns.clone();
         let sync_canvas_size = sync_canvas_size.clone();
         move || {
@@ -1025,7 +1132,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                             }
                             drop(st);
                             sync_history_btns();
-                            area.queue_draw();
+                            sync_canvas_size();
                         }
                     }
                     PendingTextTarget::Text { x, y } => {
@@ -1043,7 +1150,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                         });
                         drop(st);
                         sync_history_btns();
-                        area.queue_draw();
+                        sync_canvas_size();
                     }
                     PendingTextTarget::Bubble { x, y, w, h } => {
                         let color = st.color;
@@ -1063,15 +1170,9 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                             text_color: fill_color.contrast_text_color(),
                             font_size,
                         });
-                        let new_idx = st.stack.items.len() - 1;
-                        let expanded = st.expand_canvas_for_bubble(new_idx, false);
                         drop(st);
                         sync_history_btns();
-                        if expanded {
-                            sync_canvas_size();
-                        } else {
-                            area.queue_draw();
-                        }
+                        sync_canvas_size();
                     }
                 }
             }
@@ -1102,11 +1203,20 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         let size_spin_begin = size_spin.clone();
         let blur_spin_begin = blur_spin.clone();
         let set_fill_ui_begin = Rc::clone(&set_fill_ui_index);
+        let sync_blur_begin = Rc::clone(&sync_blur_visibility);
+        let scrolled_begin = scrolled.clone();
+        let sync_canvas_begin = sync_canvas_size.clone();
         drag.connect_drag_begin(move |_, wx, wy| {
             let Ok(mut st) = ed.try_borrow_mut() else {
                 return;
             };
             let (ix, iy) = st.widget_to_image(wx, wy);
+            let start_scrolled = area
+                .compute_point(&scrolled_begin, &graphene::Point::new(wx as f32, wy as f32))
+                .map(|p| (p.x() as f64, p.y() as f64));
+            st.drag_start_widget = Some((wx, wy));
+            st.drag_start_scrolled = start_scrolled;
+            st.move_undo_pushed = false;
             match st.tool {
                 AnnotationTool::Select => {
                     // Check if grabbing the draggable speech-bubble tail handle first
@@ -1153,6 +1263,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                         }
                         sync_ctrl_begin.set(false);
                     }
+                    sync_blur_begin();
                     area.queue_draw();
                 }
                 AnnotationTool::Text => {
@@ -1184,7 +1295,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                     });
                     drop(st);
                     sync_history_btns();
-                    area.queue_draw();
+                    sync_canvas_begin();
                 }
                 AnnotationTool::Freehand => {
                     st.drag_start = Some((ix, iy));
@@ -1200,6 +1311,8 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
     {
         let ed = Rc::clone(&ed);
         let area = drawing_area.clone();
+        let scrolled_upd = scrolled.clone();
+        let sync_canvas_upd = sync_canvas_size.clone();
         drag.connect_drag_update(move |_, wox, woy| {
             let Ok(mut st) = ed.try_borrow_mut() else {
                 return;
@@ -1208,11 +1321,16 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                 if let (Some(idx), Some((sx, sy)), Some((lx, ly))) =
                     (st.selected_index, st.drag_start, st.move_last_pos)
                 {
-                    let cur_x = sx + wox / st.zoom;
-                    let cur_y = sy + woy / st.zoom;
+                    let (dsx, dsy) = st.drag_offset(&area, &scrolled_upd, wox, woy);
+                    let cur_x = sx + dsx / st.zoom;
+                    let cur_y = sy + dsy / st.zoom;
                     let dx = cur_x - lx;
                     let dy = cur_y - ly;
                     st.move_last_pos = Some((cur_x, cur_y));
+                    if !st.move_undo_pushed && (dx.abs() > 0.1 || dy.abs() > 0.1) {
+                        st.push_undo_snapshot();
+                        st.move_undo_pushed = true;
+                    }
                     if st.dragging_tail {
                         if let Some(Annotation::SpeechBubble { tail_x, tail_y, .. }) =
                             st.stack.items.get_mut(idx)
@@ -1220,26 +1338,32 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                             *tail_x = cur_x;
                             *tail_y = cur_y;
                         }
+                    } else {
+                        let mut is_blur = false;
+                        if let Some(ann) = st.stack.items.get_mut(idx) {
+                            ann.translate(dx, dy);
+                            is_blur = matches!(ann, Annotation::Blur { .. });
+                        }
+                        if is_blur {
+                            st.rebuild_blurred_surface();
+                        }
+                    }
+                    let bounds_changed = st.canvas_bounds() != st.last_canvas_bounds;
+                    drop(st);
+                    if bounds_changed {
+                        sync_canvas_upd();
+                    } else {
                         area.queue_draw();
-                        return;
                     }
-                    let mut is_blur = false;
-                    if let Some(ann) = st.stack.items.get_mut(idx) {
-                        ann.translate(dx, dy);
-                        is_blur = matches!(ann, Annotation::Blur { .. });
-                    }
-                    if is_blur {
-                        st.rebuild_blurred_surface();
-                    }
-                    area.queue_draw();
                 }
                 return;
             }
             let Some((sx, sy)) = st.drag_start else {
                 return;
             };
-            let ox = wox / st.zoom;
-            let oy = woy / st.zoom;
+            let (dsx, dsy) = st.drag_offset(&area, &scrolled_upd, wox, woy);
+            let ox = dsx / st.zoom;
+            let oy = dsy / st.zoom;
             let ex = sx + ox;
             let ey = sy + oy;
             let tool = st.tool;
@@ -1268,7 +1392,13 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                     color,
                     line_width: size.clamp(1.0, 24.0),
                 });
-                area.queue_draw();
+                let bounds_changed = st.canvas_bounds() != st.last_canvas_bounds;
+                drop(st);
+                if bounds_changed {
+                    sync_canvas_upd();
+                } else {
+                    area.queue_draw();
+                }
                 return;
             }
 
@@ -1339,7 +1469,13 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
             if tool == AnnotationTool::Blur {
                 st.rebuild_blurred_surface();
             }
-            area.queue_draw();
+            let bounds_changed = st.canvas_bounds() != st.last_canvas_bounds;
+            drop(st);
+            if bounds_changed {
+                sync_canvas_upd();
+            } else {
+                area.queue_draw();
+            }
         });
     }
 
@@ -1348,6 +1484,8 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         let area = drawing_area.clone();
         let sync_history_btns = sync_history_btns.clone();
         let sync_canvas_size = sync_canvas_size.clone();
+        let sync_blur_end = Rc::clone(&sync_blur_visibility);
+        let scrolled_end = scrolled.clone();
         let pending_target = Rc::clone(&pending_target);
         let pop_entry = pop_entry.clone();
         let popover = popover.clone();
@@ -1360,8 +1498,11 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
             let Some((sx, sy)) = st.drag_start.take() else {
                 return;
             };
-            let ox = wox / st.zoom;
-            let oy = woy / st.zoom;
+            let (dsx, dsy) = st.drag_offset(&area, &scrolled_end, wox, woy);
+            st.drag_start_widget = None;
+            st.drag_start_scrolled = None;
+            let ox = dsx / st.zoom;
+            let oy = dsy / st.zoom;
             let ex = sx + ox;
             let ey = sy + oy;
             st.preview = None;
@@ -1377,14 +1518,18 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                 AnnotationTool::Select => {
                     st.move_last_pos = None;
                     st.dragging_tail = false;
-                    if let Some(idx) = st.selected_index
-                        && st.expand_canvas_for_bubble(idx, true)
-                    {
-                        drop(st);
+                    let pushed_undo = std::mem::take(&mut st.move_undo_pushed);
+                    let bounds_changed = st.canvas_bounds() != st.last_canvas_bounds;
+                    drop(st);
+                    if pushed_undo {
                         sync_history_btns();
-                        sync_canvas_size();
-                        return;
                     }
+                    if bounds_changed {
+                        sync_canvas_size();
+                    } else {
+                        area.queue_draw();
+                    }
+                    return;
                 }
                 AnnotationTool::Rectangle if nw >= 4.0 && nh >= 4.0 => {
                     st.push_undo_snapshot();
@@ -1478,6 +1623,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                         st.rebuild_blurred_surface();
                         drop(st);
                         sync_history_btns();
+                        sync_blur_end();
                         sync_canvas_size();
                         toast_overlay
                             .add_toast(plain_toast(tr("Bild zugeschnitten", "Image cropped")));
@@ -1487,8 +1633,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                 AnnotationTool::SpeechBubble => {
                     let bw = if nw < 24.0 { 170.0 } else { nw.max(90.0) };
                     let bh = if nh < 20.0 { 72.0 } else { nh.max(48.0) };
-                    let pad = st.beautify.padding();
-                    let zoom = st.zoom;
+                    let (px, py) = st.image_to_widget(nx + bw * 0.5, ny + bh * 0.5);
                     *pending_target.borrow_mut() = Some(PendingTextTarget::Bubble {
                         x: nx,
                         y: ny,
@@ -1498,8 +1643,8 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                     drop(st);
                     pop_entry.set_text("");
                     popover.set_pointing_to(Some(&gdk::Rectangle::new(
-                        ((nx + bw * 0.5 + pad) * zoom).round() as i32,
-                        ((ny + bh * 0.5 + pad) * zoom).round() as i32,
+                        px.round() as i32,
+                        py.round() as i32,
                         1,
                         1,
                     )));
@@ -1515,9 +1660,10 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                 }
             }
             st.freehand_points.clear();
+            st.move_undo_pushed = false;
             drop(st);
             sync_history_btns();
-            area.queue_draw();
+            sync_canvas_size();
         });
     }
     drawing_area.add_controller(drag);
@@ -1571,10 +1717,12 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         let ed = Rc::clone(&ed);
         let sync_history_btns = sync_history_btns.clone();
         let sync_canvas_size = sync_canvas_size.clone();
+        let sync_blur = Rc::clone(&sync_blur_visibility);
         move || {
             let changed = ed.borrow_mut().undo();
             if changed {
                 sync_history_btns();
+                sync_blur();
                 sync_canvas_size();
             }
         }
@@ -1584,10 +1732,12 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         let ed = Rc::clone(&ed);
         let sync_history_btns = sync_history_btns.clone();
         let sync_canvas_size = sync_canvas_size.clone();
+        let sync_blur = Rc::clone(&sync_blur_visibility);
         move || {
             let changed = ed.borrow_mut().redo();
             if changed {
                 sync_history_btns();
+                sync_blur();
                 sync_canvas_size();
             }
         }
@@ -1632,22 +1782,25 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         let toast_overlay = toast_overlay.clone();
         let ed = Rc::clone(&ed);
         move || {
-            let (created_at, w, h) = {
+            let (created_at, bounds) = {
                 let st = ed.borrow();
                 (
                     st.history_item
                         .as_ref()
                         .map(|i| i.created_at)
                         .unwrap_or_else(chrono::Utc::now),
-                    st.base_img.width(),
-                    st.base_img.height(),
+                    st.canvas_bounds(),
                 )
             };
             let (save_dir, suggested_name) = {
                 let cfg = state.config.borrow();
                 (
                     cfg.ensure_effective_save_dir(),
-                    cfg.format_export_filename(created_at, w, h),
+                    cfg.format_export_filename(
+                        created_at,
+                        bounds.total_w.round().max(1.0) as u32,
+                        bounds.total_h.round().max(1.0) as u32,
+                    ),
                 )
             };
             let dialog = gtk4::FileDialog::builder()
@@ -1730,6 +1883,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         let ed = Rc::clone(&ed);
         let sync_canvas_size = sync_canvas_size.clone();
         let sync_history_btns = sync_history_btns.clone();
+        let sync_blur = Rc::clone(&sync_blur_visibility);
         let toast_overlay = toast_overlay.clone();
         rotate_btn.connect_clicked(move |_| {
             let mut st = ed.borrow_mut();
@@ -1743,14 +1897,16 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
             st.rebuild_blurred_surface();
             drop(st);
             sync_history_btns();
+            sync_blur();
             sync_canvas_size();
             toast_overlay.add_toast(plain_toast(tr("Um 90° gedreht", "Rotated 90°")));
         });
     }
     {
         let ed = Rc::clone(&ed);
-        let area = drawing_area.clone();
+        let sync_canvas_size = sync_canvas_size.clone();
         let sync_history_btns = sync_history_btns.clone();
+        let sync_blur = Rc::clone(&sync_blur_visibility);
         let toast_overlay = toast_overlay.clone();
         flip_btn.connect_clicked(move |_| {
             let mut st = ed.borrow_mut();
@@ -1764,7 +1920,8 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
             st.rebuild_blurred_surface();
             drop(st);
             sync_history_btns();
-            area.queue_draw();
+            sync_blur();
+            sync_canvas_size();
             toast_overlay.add_toast(plain_toast(tr(
                 "Horizontal gespiegelt",
                 "Flipped horizontally",
@@ -1828,9 +1985,10 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
     let do_copy_k = Rc::clone(&do_copy);
     let do_save_k = Rc::clone(&do_save);
     let ed_key = Rc::clone(&ed);
-    let area_key = drawing_area.clone();
     let pop_key = popover.clone();
     let sync_hist_key = sync_history_btns.clone();
+    let sync_blur_key = Rc::clone(&sync_blur_visibility);
+    let sync_canvas_key = sync_canvas_size.clone();
     let state_key = state.clone();
 
     key_ctrl.connect_key_pressed(move |_, key, _, mods| {
@@ -1854,7 +2012,8 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                     st.rebuild_blurred_surface();
                     drop(st);
                     sync_hist_key();
-                    area_key.queue_draw();
+                    sync_blur_key();
+                    sync_canvas_key();
                     return glib::Propagation::Stop;
                 }
                 glib::Propagation::Proceed
