@@ -1,39 +1,74 @@
-//! GNOME Adwaita PreferencesDialog for language, carousel position, history limit,
+//! GNOME Adwaita Preferences window for language, carousel position, history limit,
 //! default save directory, capture behavior, and GNOME Print-key shortcut redirection.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk4::{Adjustment, StringList, gio};
+use gtk4::{Adjustment, StringList, gdk, gio, glib};
 use libadwaita as adw;
 
 use crate::clipboard::copy_text_to_clipboard;
 use crate::config::{
-    AfterCaptureAction, AppConfig, CarouselPosition, Language, default_filename_pattern,
+    APP_ID, AfterCaptureAction, AppConfig, CarouselPosition, Language, default_filename_pattern,
 };
 use crate::i18n::tr;
 use crate::ui::{AppState, plain_toast};
 use crate::{ocr, shortcuts};
 
-/// Opens the native Libadwaita preferences dialog attached to `parent`.
-pub fn open_preferences(state: AppState, parent: Option<&gtk4::Window>) {
-    let dialog = adw::PreferencesDialog::builder()
-        .title(tr("Einstellungen — VeloShot", "Preferences — VeloShot"))
-        .build();
-    let dialog_rc = Rc::new(dialog);
-    let active_page: Rc<RefCell<Option<adw::PreferencesPage>>> = Rc::new(RefCell::new(None));
+const PREFERENCES_WINDOW_NAME: &str = "veloshot-preferences-window";
 
-    let page = build_preferences_page(state, Rc::clone(&dialog_rc), Rc::clone(&active_page));
-    *active_page.borrow_mut() = Some(page.clone());
-    dialog_rc.add(&page);
-    dialog_rc.present(parent);
+/// Opens (or focuses) the native Libadwaita preferences window, optionally transient for `parent`.
+pub fn open_preferences(state: AppState, parent: Option<&gtk4::Window>) {
+    if let Some(existing) = state
+        .app
+        .windows()
+        .into_iter()
+        .find(|w| w.widget_name() == PREFERENCES_WINDOW_NAME)
+    {
+        existing.present();
+        return;
+    }
+
+    let header = adw::HeaderBar::new();
+    let toast_overlay = adw::ToastOverlay::new();
+    let toolbar_view = adw::ToolbarView::new();
+    toolbar_view.add_top_bar(&header);
+    toolbar_view.set_content(Some(&toast_overlay));
+
+    let window = adw::ApplicationWindow::builder()
+        .application(&state.app)
+        .name(PREFERENCES_WINDOW_NAME)
+        .title(tr("Einstellungen — VeloShot", "Preferences — VeloShot"))
+        .icon_name(APP_ID)
+        .default_width(680)
+        .default_height(720)
+        .content(&toolbar_view)
+        .build();
+    if let Some(parent_win) = parent {
+        window.set_transient_for(Some(parent_win));
+    }
+
+    let esc_ctrl = gtk4::EventControllerKey::new();
+    let win_esc = window.clone();
+    esc_ctrl.connect_key_pressed(move |_, key, _, _| {
+        if key == gdk::Key::Escape {
+            win_esc.close();
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    window.add_controller(esc_ctrl);
+
+    let page = build_preferences_page(state, window.clone(), toast_overlay.clone());
+    toast_overlay.set_child(Some(&page));
+    window.present();
 }
 
 fn build_preferences_page(
     state: AppState,
-    dialog_rc: Rc<adw::PreferencesDialog>,
-    active_page: Rc<RefCell<Option<adw::PreferencesPage>>>,
+    window: adw::ApplicationWindow,
+    toast_overlay: adw::ToastOverlay,
 ) -> adw::PreferencesPage {
     let page = adw::PreferencesPage::builder()
         .title(tr("Allgemein", "General"))
@@ -80,8 +115,8 @@ fn build_preferences_page(
     ));
 
     let state_lang = state.clone();
-    let dialog_lang = Rc::clone(&dialog_rc);
-    let active_page_lang = Rc::clone(&active_page);
+    let win_lang = window.clone();
+    let toast_lang = toast_overlay.clone();
     lang_row.connect_selected_notify(move |row| {
         let lang = Language::from_index(row.selected());
         if lang == state_lang.config.borrow().language {
@@ -94,18 +129,16 @@ fn build_preferences_page(
             let _ = cfg.save();
         }
         let state_cb = state_lang.clone();
-        let dlg_cb = Rc::clone(&dialog_lang);
-        let page_slot = Rc::clone(&active_page_lang);
-        gtk4::glib::idle_add_local_once(move || {
-            dlg_cb.set_title(tr("Einstellungen — VeloShot", "Preferences — VeloShot"));
-            if let Some(old) = page_slot.borrow_mut().take() {
-                dlg_cb.remove(&old);
-            }
-            let new_page =
-                build_preferences_page(state_cb, Rc::clone(&dlg_cb), Rc::clone(&page_slot));
-            *page_slot.borrow_mut() = Some(new_page.clone());
-            dlg_cb.add(&new_page);
-            dlg_cb.add_toast(plain_toast(tr(
+        let win_cb = win_lang.clone();
+        let toast_cb = toast_lang.clone();
+        glib::idle_add_local_once(move || {
+            win_cb.set_title(Some(tr(
+                "Einstellungen — VeloShot",
+                "Preferences — VeloShot",
+            )));
+            let new_page = build_preferences_page(state_cb, win_cb, toast_cb.clone());
+            toast_cb.set_child(Some(&new_page));
+            toast_cb.add_toast(plain_toast(tr(
                 "Sprache gespeichert — gilt sofort für neu geöffnete Fenster",
                 "Language saved — applies to newly opened windows",
             )));
@@ -150,19 +183,19 @@ fn build_preferences_page(
         .sensitive(!shortcuts::is_running_in_snap())
         .build();
     let autostart_guard = Rc::new(Cell::new(false));
-    let dlg_autostart = Rc::clone(&dialog_rc);
+    let toast_autostart = toast_overlay.clone();
     autostart_row.connect_active_notify(move |row| {
         if autostart_guard.get() {
             return;
         }
         let target = row.is_active();
         match crate::autostart::set_autostart_enabled(target) {
-            Ok(msg) => dlg_autostart.add_toast(plain_toast(&msg)),
+            Ok(msg) => toast_autostart.add_toast(plain_toast(&msg)),
             Err(err) => {
                 autostart_guard.set(true);
                 row.set_active(!target);
                 autostart_guard.set(false);
-                dlg_autostart.add_toast(plain_toast(&format!(
+                toast_autostart.add_toast(plain_toast(&format!(
                     "{}: {err}",
                     tr("Einrichtungsfehler", "Setup error")
                 )));
@@ -317,18 +350,18 @@ fn build_preferences_page(
     {
         let state_dir = state.clone();
         let row_ref = save_dir_row.clone();
-        let dlg_ref = Rc::clone(&dialog_rc);
+        let win_ref = window.clone();
+        let toast_ref = toast_overlay.clone();
         choose_dir_btn.connect_clicked(move |_| {
             let current = state_dir.config.borrow().ensure_effective_save_dir();
             let fd = gtk4::FileDialog::builder()
                 .title(tr("Speicherordner wählen", "Choose Save Folder"))
                 .initial_folder(&gio::File::for_path(current))
                 .build();
-            let parent_win = dlg_ref.root().and_downcast::<gtk4::Window>();
             let state_cb = state_dir.clone();
             let row_cb = row_ref.clone();
-            let dlg_cb = Rc::clone(&dlg_ref);
-            fd.select_folder(parent_win.as_ref(), gio::Cancellable::NONE, move |res| {
+            let toast_cb = toast_ref.clone();
+            fd.select_folder(Some(&win_ref), gio::Cancellable::NONE, move |res| {
                 if let Ok(file) = res
                     && let Some(path) = file.path()
                 {
@@ -339,7 +372,7 @@ fn build_preferences_page(
                     }
                     row_cb
                         .set_subtitle(&gtk4::glib::markup_escape_text(&path.display().to_string()));
-                    dlg_cb.add_toast(plain_toast(tr(
+                    toast_cb.add_toast(plain_toast(tr(
                         "Standard-Speicherordner aktualisiert",
                         "Default save folder updated",
                     )));
@@ -350,7 +383,7 @@ fn build_preferences_page(
     {
         let state_rst = state.clone();
         let row_ref = save_dir_row.clone();
-        let dlg_ref = Rc::clone(&dialog_rc);
+        let toast_ref = toast_overlay.clone();
         reset_dir_btn.connect_clicked(move |_| {
             {
                 let mut cfg = state_rst.config.borrow_mut();
@@ -359,7 +392,7 @@ fn build_preferences_page(
             }
             let def = AppConfig::default_save_dir();
             row_ref.set_subtitle(&gtk4::glib::markup_escape_text(&def.display().to_string()));
-            dlg_ref.add_toast(plain_toast(tr(
+            toast_ref.add_toast(plain_toast(tr(
                 "Standard-Speicherordner zurückgesetzt",
                 "Default save folder reset",
             )));
@@ -437,10 +470,10 @@ fn build_preferences_page(
     }
     {
         let entry_ref = pattern_entry.clone();
-        let dlg_ref = Rc::clone(&dialog_rc);
+        let toast_ref = toast_overlay.clone();
         reset_pattern_btn.connect_clicked(move |_| {
             entry_ref.set_text(&default_filename_pattern());
-            dlg_ref.add_toast(plain_toast(tr(
+            toast_ref.add_toast(plain_toast(tr(
                 "Dateinamen-Muster zurückgesetzt",
                 "Filename pattern reset",
             )));
@@ -452,124 +485,231 @@ fn build_preferences_page(
 
     // --- Group 3: Tastenkombinationen ---
     let desktop = shortcuts::detect_desktop_env();
-    let shortcut_group_title = gtk4::glib::markup_escape_text(&format!(
-        "{} ({})",
-        tr("Tastenkombinationen", "Keyboard Shortcuts"),
-        desktop.display_name()
-    ));
-    let shortcut_group = adw::PreferencesGroup::builder()
-        .title(shortcut_group_title)
-        .description(gtk4::glib::markup_escape_text(tr(
-            "GTK-Kürzelformat, z. B. „Print“, „<Super><Shift>s“ oder „<Ctrl><Alt>p“.",
-            "GTK accelerator format, e.g. \"Print\", \"<Super><Shift>s\", or \"<Ctrl><Alt>p\".",
-        )))
-        .build();
-
-    let capture_entry = adw::EntryRow::builder()
-        .title(tr("Screenshot aufnehmen", "Capture screenshot"))
-        .text(&state.config.borrow().capture_shortcut)
-        .build();
-    let state_cap_key = state.clone();
-    capture_entry.connect_changed(move |entry| {
-        let mut cfg = state_cap_key.config.borrow_mut();
-        cfg.capture_shortcut = entry.text().to_string();
-        let _ = cfg.save();
-    });
-    shortcut_group.add(&capture_entry);
-
-    let history_entry = adw::EntryRow::builder()
-        .title(tr("Karussell-Historie öffnen", "Open carousel history"))
-        .text(&state.config.borrow().history_shortcut)
-        .build();
-    let state_hist_key = state.clone();
-    history_entry.connect_changed(move |entry| {
-        let mut cfg = state_hist_key.config.borrow_mut();
-        cfg.history_shortcut = entry.text().to_string();
-        let _ = cfg.save();
-    });
-    shortcut_group.add(&history_entry);
-
-    // Comfort switch: redirect desktop's default Print screenshot shortcut to VeloShot
-    if desktop.supports_print_redirect() {
-        let redirect_row = adw::SwitchRow::builder()
-            .title(tr(
-                "Druck-Taste auf VeloShot umleiten",
-                "Redirect Print key to VeloShot",
+    let use_portal_ui =
+        shortcuts::is_portal_shortcuts_available() || shortcuts::is_running_in_snap();
+    let shortcut_group = if use_portal_ui {
+        adw::PreferencesGroup::builder()
+            .title(tr("Tastenkombinationen", "Keyboard Shortcuts"))
+            .description(tr(
+                "Lege globale Tastenkürzel direkt über den Systemdialog fest.",
+                "Assign global shortcuts directly via the system dialog.",
             ))
-            .subtitle(tr(
-                "Aktiv: nutzt diese App · Deaktiviert: stellt den Standard wieder her",
-                "Enabled: uses this app · Disabled: restores desktop default",
+            .build()
+    } else {
+        let title = gtk4::glib::markup_escape_text(&format!(
+            "{} ({})",
+            tr("Tastenkombinationen", "Keyboard Shortcuts"),
+            desktop.display_name()
+        ));
+        adw::PreferencesGroup::builder()
+            .title(title)
+            .description(gtk4::glib::markup_escape_text(tr(
+                "GTK-Kürzelformat, z. B. „Print“, „<Super><Shift>s“ oder „<Ctrl><Alt>p“.",
+                "GTK accelerator format, e.g. \"Print\", \"<Super><Shift>s\", or \"<Ctrl><Alt>p\".",
+            )))
+            .build()
+    };
+
+    if use_portal_ui {
+        let portal_subtitle_text = || {
+            gtk4::glib::markup_escape_text(&shortcuts::portal_shortcut_summary().unwrap_or_else(
+                || {
+                    tr(
+                        "Noch nicht eingerichtet — im Systemdialog zuweisen",
+                        "Not configured yet — assign in the system dialog",
+                    )
+                    .to_string()
+                },
             ))
-            .active(shortcuts::is_print_redirect_active())
+            .to_string()
+        };
+
+        let portal_btn = gtk4::Button::builder()
+            .label(tr("Einrichten…", "Configure…"))
+            .valign(gtk4::Align::Center)
+            .css_classes(["suggested-action"])
             .build();
 
-        let updating_switch = Rc::new(Cell::new(false));
-        let state_redir = state.clone();
-        let dlg_redir = Rc::clone(&dialog_rc);
-        let guard = Rc::clone(&updating_switch);
-        redirect_row.connect_active_notify(move |row| {
-            if guard.get() {
-                return;
-            }
-            let want_active = row.is_active();
-            let res = if want_active {
-                let cfg = state_redir.config.borrow().clone();
-                shortcuts::redirect_print_shortcut(&cfg.capture_shortcut, &cfg.history_shortcut)
-            } else {
-                shortcuts::restore_default_print_shortcut()
-            };
-            match res {
-                Ok(info) => dlg_redir.add_toast(plain_toast(&info)),
-                Err(err) => {
-                    guard.set(true);
-                    row.set_active(!want_active);
-                    guard.set(false);
-                    dlg_redir.add_toast(plain_toast(&format!("{}: {err}", tr("Fehler", "Error"))));
+        let portal_row = adw::ActionRow::builder()
+            .title(tr("Tastenkombinationen festlegen", "Configure Shortcuts"))
+            .subtitle(portal_subtitle_text())
+            .build();
+        portal_row.add_suffix(&portal_btn);
+        portal_row.set_activatable_widget(Some(&portal_btn));
+        {
+            let state_portal = state.clone();
+            let toast_portal = toast_overlay.clone();
+            let row_portal = portal_row.clone();
+            portal_btn.connect_clicked(move |btn| {
+                btn.set_sensitive(false);
+                toast_portal.add_toast(plain_toast(tr(
+                    "Systemdialog wird geöffnet…",
+                    "Waiting for system dialog…",
+                )));
+                let cfg = state_portal.config.borrow().clone();
+                let rx = shortcuts::request_portal_shortcut_bind(
+                    &cfg.capture_shortcut,
+                    &cfg.history_shortcut,
+                );
+                let btn_done = btn.clone();
+                let state_done = state_portal.clone();
+                let toast_done = toast_portal.clone();
+                let row_done = row_portal.clone();
+                glib::MainContext::default().spawn_local(async move {
+                    if let Ok(res) = rx.recv().await {
+                        let msg = match res {
+                            Ok(info) => {
+                                state_done.reload_config();
+                                info
+                            }
+                            Err(err) => {
+                                format!("{}: {err}", tr("Fehler beim Einrichten", "Setup error"))
+                            }
+                        };
+                        row_done.set_subtitle(&portal_subtitle_text());
+                        toast_done.add_toast(plain_toast(&msg));
+                    }
+                    btn_done.set_sensitive(true);
+                });
+            });
+        }
+        shortcut_group.add(&portal_row);
+
+        if desktop == shortcuts::DesktopEnv::Gnome && !shortcuts::is_running_in_snap() {
+            let unbind_row = adw::SwitchRow::builder()
+                .title(tr(
+                    "System-Screenshot auf Druck deaktivieren",
+                    "Disable system screenshot on Print",
+                ))
+                .subtitle(tr(
+                    "Gibt die Druck-Taste für VeloShot frei",
+                    "Frees the Print key for VeloShot",
+                ))
+                .active(shortcuts::is_gnome_default_print_disabled())
+                .build();
+
+            let updating_switch = Rc::new(Cell::new(false));
+            let toast_unbind = toast_overlay.clone();
+            let guard = Rc::clone(&updating_switch);
+            unbind_row.connect_active_notify(move |row| {
+                if guard.get() {
+                    return;
                 }
-            }
+                let want_disabled = row.is_active();
+                match shortcuts::set_gnome_default_print_disabled(want_disabled) {
+                    Ok(info) => toast_unbind.add_toast(plain_toast(&info)),
+                    Err(err) => {
+                        guard.set(true);
+                        row.set_active(!want_disabled);
+                        guard.set(false);
+                        toast_unbind
+                            .add_toast(plain_toast(&format!("{}: {err}", tr("Fehler", "Error"))));
+                    }
+                }
+            });
+            shortcut_group.add(&unbind_row);
+        }
+    } else {
+        let capture_entry = adw::EntryRow::builder()
+            .title(tr("Screenshot aufnehmen", "Capture screenshot"))
+            .text(&state.config.borrow().capture_shortcut)
+            .build();
+        let state_cap_key = state.clone();
+        capture_entry.connect_changed(move |entry| {
+            let mut cfg = state_cap_key.config.borrow_mut();
+            cfg.capture_shortcut = entry.text().to_string();
+            let _ = cfg.save();
         });
-        shortcut_group.add(&redirect_row);
-    }
+        shortcut_group.add(&capture_entry);
 
-    let apply_btn = gtk4::Button::builder()
-        .label(tr("Im Desktop einrichten", "Apply in Desktop"))
-        .valign(gtk4::Align::Center)
-        .build();
+        let history_entry = adw::EntryRow::builder()
+            .title(tr("Karussell-Historie öffnen", "Open carousel history"))
+            .text(&state.config.borrow().history_shortcut)
+            .build();
+        let state_hist_key = state.clone();
+        history_entry.connect_changed(move |entry| {
+            let mut cfg = state_hist_key.config.borrow_mut();
+            cfg.history_shortcut = entry.text().to_string();
+            let _ = cfg.save();
+        });
+        shortcut_group.add(&history_entry);
 
-    let apply_row = adw::ActionRow::builder()
-        .title(tr(
-            "Nur eigene Kürzel übernehmen",
-            "Apply custom shortcuts only",
-        ))
-        .subtitle(if shortcuts::is_running_in_snap() {
-            tr(
-                "Im Snap-Modus über GNOME Einstellungen → Tastatur verknüpfen",
-                "In Snap mode, configure via GNOME Settings → Keyboard",
-            )
-        } else {
-            tr(
+        // Comfort switch: redirect desktop's default Print screenshot shortcut to VeloShot
+        if desktop.supports_print_redirect() {
+            let redirect_row = adw::SwitchRow::builder()
+                .title(tr(
+                    "Druck-Taste auf VeloShot umleiten",
+                    "Redirect Print key to VeloShot",
+                ))
+                .subtitle(tr(
+                    "Aktiv: nutzt diese App · Deaktiviert: stellt den Standard wieder her",
+                    "Enabled: uses this app · Disabled: restores desktop default",
+                ))
+                .active(shortcuts::is_print_redirect_active())
+                .build();
+
+            let updating_switch = Rc::new(Cell::new(false));
+            let state_redir = state.clone();
+            let toast_redir = toast_overlay.clone();
+            let guard = Rc::clone(&updating_switch);
+            redirect_row.connect_active_notify(move |row| {
+                if guard.get() {
+                    return;
+                }
+                let want_active = row.is_active();
+                let res = if want_active {
+                    let cfg = state_redir.config.borrow().clone();
+                    shortcuts::redirect_print_shortcut(&cfg.capture_shortcut, &cfg.history_shortcut)
+                } else {
+                    shortcuts::restore_default_print_shortcut()
+                };
+                match res {
+                    Ok(info) => toast_redir.add_toast(plain_toast(&info)),
+                    Err(err) => {
+                        guard.set(true);
+                        row.set_active(!want_active);
+                        guard.set(false);
+                        toast_redir
+                            .add_toast(plain_toast(&format!("{}: {err}", tr("Fehler", "Error"))));
+                    }
+                }
+            });
+            shortcut_group.add(&redirect_row);
+        }
+
+        let apply_btn = gtk4::Button::builder()
+            .label(tr("Im Desktop einrichten", "Apply in Desktop"))
+            .valign(gtk4::Align::Center)
+            .build();
+
+        let apply_row = adw::ActionRow::builder()
+            .title(tr(
+                "Nur eigene Kürzel übernehmen",
+                "Apply custom shortcuts only",
+            ))
+            .subtitle(tr(
                 "Schreibt die Tastenkürzel direkt in die Einstellungen deiner Desktop-Umgebung",
                 "Writes the shortcuts directly into your desktop environment settings",
-            )
-        })
-        .build();
-    apply_row.add_suffix(&apply_btn);
-    apply_row.set_activatable_widget(Some(&apply_btn));
+            ))
+            .build();
+        apply_row.add_suffix(&apply_btn);
+        apply_row.set_activatable_widget(Some(&apply_btn));
 
-    let state_apply = state.clone();
-    let dialog_toast = Rc::clone(&dialog_rc);
-    apply_btn.connect_clicked(move |_| {
-        let cfg = state_apply.config.borrow().clone();
-        let msg = match shortcuts::apply_desktop_shortcuts(
-            &cfg.capture_shortcut,
-            &cfg.history_shortcut,
-        ) {
-            Ok(info) => info,
-            Err(err) => format!("{}: {err}", tr("Fehler beim Einrichten", "Setup error")),
-        };
-        dialog_toast.add_toast(plain_toast(&msg));
-    });
-    shortcut_group.add(&apply_row);
+        let state_apply = state.clone();
+        let toast_apply = toast_overlay.clone();
+        apply_btn.connect_clicked(move |_| {
+            let cfg = state_apply.config.borrow().clone();
+            let msg = match shortcuts::apply_desktop_shortcuts(
+                &cfg.capture_shortcut,
+                &cfg.history_shortcut,
+            ) {
+                Ok(info) => info,
+                Err(err) => format!("{}: {err}", tr("Fehler beim Einrichten", "Setup error")),
+            };
+            toast_apply.add_toast(plain_toast(&msg));
+        });
+        shortcut_group.add(&apply_row);
+    }
     page.add(&shortcut_group);
 
     // --- Group 4: Texterkennung (OCR / optional Tesseract) ---
@@ -622,7 +762,7 @@ fn build_preferences_page(
 
     {
         let row_ref = ocr_row.clone();
-        let dlg_ref = Rc::clone(&dialog_rc);
+        let toast_ocr = toast_overlay.clone();
         install_btn.connect_clicked(move |btn| {
             btn.set_sensitive(false);
             row_ref.set_subtitle(tr(
@@ -631,9 +771,9 @@ fn build_preferences_page(
             ));
             let rx = ocr::spawn_tesseract_install_async();
             let row_done = row_ref.clone();
-            let dlg_done = Rc::clone(&dlg_ref);
+            let toast_done = toast_ocr.clone();
             let btn_done = btn.clone();
-            gtk4::glib::MainContext::default().spawn_local(async move {
+            glib::MainContext::default().spawn_local(async move {
                 match rx.recv().await {
                     Ok(Ok(msg)) => {
                         row_done.set_subtitle(tr(
@@ -641,7 +781,7 @@ fn build_preferences_page(
                             "Installed — OCR icon is active in the editor",
                         ));
                         btn_done.set_visible(false);
-                        dlg_done.add_toast(plain_toast(&msg));
+                        toast_done.add_toast(plain_toast(&msg));
                     }
                     Ok(Err(err)) => {
                         if ocr::is_tesseract_available() {
@@ -657,7 +797,7 @@ fn build_preferences_page(
                             ));
                             btn_done.set_sensitive(true);
                         }
-                        dlg_done
+                        toast_done
                             .add_toast(plain_toast(&format!("{}: {err}", tr("Fehler", "Error"))));
                     }
                     Err(_) => {
@@ -669,7 +809,8 @@ fn build_preferences_page(
     }
 
     {
-        let dlg_guide = Rc::clone(&dialog_rc);
+        let win_guide = window.clone();
+        let toast_guide = toast_overlay.clone();
         guide_btn.connect_clicked(move |_| {
             let cmd = ocr::install_command();
             let body = format!(
@@ -690,7 +831,7 @@ fn build_preferences_page(
             alert.set_default_response(Some("copy"));
             alert.set_close_response("close");
 
-            let dlg_toast = Rc::clone(&dlg_guide);
+            let toast_copy = toast_guide.clone();
             alert.connect_response(None, move |_, resp| {
                 if resp == "copy" {
                     let msg = match copy_text_to_clipboard(&cmd) {
@@ -701,10 +842,10 @@ fn build_preferences_page(
                         .to_string(),
                         Err(err) => format!("{}: {err}", tr("Fehler", "Error")),
                     };
-                    dlg_toast.add_toast(plain_toast(&msg));
+                    toast_copy.add_toast(plain_toast(&msg));
                 }
             });
-            alert.present(Some(&*dlg_guide));
+            alert.present(Some(&win_guide));
         });
     }
 

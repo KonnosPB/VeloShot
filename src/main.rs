@@ -26,6 +26,7 @@ use libadwaita as adw;
 
 use crate::config::APP_ID;
 use crate::ipc::{IpcCommand, IpcRequest};
+use crate::shortcuts::PortalShortcutEvent;
 use crate::tray::TrayCommand;
 use crate::ui::{AppState, carousel, main_window, preferences, trigger_capture_flow};
 
@@ -280,6 +281,30 @@ fn main() -> ExitCode {
                         &app_tray,
                         &hold_tray,
                         snap_sock_tray.as_ref(),
+                    ) {
+                        break;
+                    }
+                }
+            });
+
+            // Listen to Wayland XDG GlobalShortcuts portal activations (GNOME/KDE/Snap).
+            let portal_sc_rx = shortcuts::spawn_portal_shortcuts();
+            let state_portal_sc = state.clone();
+            let app_portal_sc = app.clone();
+            let hold_portal_sc = Rc::clone(&hold_cmd);
+            let snap_sock_portal_sc = snap_sock_cmd.clone();
+            glib::MainContext::default().spawn_local(async move {
+                while let Ok(ev) = portal_sc_rx.recv().await {
+                    let ipc_cmd = match ev {
+                        PortalShortcutEvent::Capture => IpcCommand::Capture,
+                        PortalShortcutEvent::History => IpcCommand::History,
+                    };
+                    if dispatch_command(
+                        ipc_cmd,
+                        state_portal_sc.clone(),
+                        &app_portal_sc,
+                        &hold_portal_sc,
+                        snap_sock_portal_sc.as_ref(),
                     ) {
                         break;
                     }

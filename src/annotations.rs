@@ -587,6 +587,115 @@ impl Annotation {
         }
     }
 
+    /// Returns axis-aligned `(min_x, min_y, max_x, max_y)` bounding box in base-image coordinates.
+    pub fn bounds(&self) -> (f64, f64, f64, f64) {
+        match self {
+            Annotation::Rectangle {
+                x,
+                y,
+                w,
+                h,
+                line_width,
+                ..
+            }
+            | Annotation::Ellipse {
+                x,
+                y,
+                w,
+                h,
+                line_width,
+                ..
+            } => {
+                let (nx, ny, nw, nh) = normalize_rect(*x, *y, *w, *h);
+                let pad = line_width * 0.5 + 2.0;
+                (nx - pad, ny - pad, nx + nw + pad, ny + nh + pad)
+            }
+            Annotation::Blur { x, y, w, h, .. } | Annotation::Spotlight { x, y, w, h } => {
+                let (nx, ny, nw, nh) = normalize_rect(*x, *y, *w, *h);
+                (nx - 2.0, ny - 2.0, nx + nw + 2.0, ny + nh + 2.0)
+            }
+            Annotation::Arrow {
+                x1,
+                y1,
+                x2,
+                y2,
+                line_width,
+                ..
+            } => {
+                let pad = line_width * 2.5 + 6.0;
+                (
+                    x1.min(*x2) - pad,
+                    y1.min(*y2) - pad,
+                    x1.max(*x2) + pad,
+                    y1.max(*y2) + pad,
+                )
+            }
+            Annotation::Highlighter {
+                x1,
+                y1,
+                x2,
+                y2,
+                width,
+                ..
+            } => {
+                let pad = width * 0.5 + 2.0;
+                (
+                    x1.min(*x2) - pad,
+                    y1.min(*y2) - pad,
+                    x1.max(*x2) + pad,
+                    y1.max(*y2) + pad,
+                )
+            }
+            Annotation::Freehand {
+                points, line_width, ..
+            } => {
+                let Some(&(first_x, first_y)) = points.first() else {
+                    return (0.0, 0.0, 0.0, 0.0);
+                };
+                let pad = line_width * 0.5 + 2.0;
+                let (mut min_x, mut min_y, mut max_x, mut max_y) =
+                    (first_x, first_y, first_x, first_y);
+                for &(px, py) in &points[1..] {
+                    min_x = min_x.min(px);
+                    min_y = min_y.min(py);
+                    max_x = max_x.max(px);
+                    max_y = max_y.max(py);
+                }
+                (min_x - pad, min_y - pad, max_x + pad, max_y + pad)
+            }
+            Annotation::StepBadge { x, y, radius, .. } => (
+                x - radius - 3.0,
+                y - radius - 3.0,
+                x + radius + 3.0,
+                y + radius + 3.0,
+            ),
+            Annotation::Text {
+                x,
+                y,
+                text,
+                font_size,
+                ..
+            } => {
+                let lines_cnt = text.lines().count().max(1) as f64;
+                let max_chars = text
+                    .lines()
+                    .map(|l| l.chars().count())
+                    .max()
+                    .unwrap_or(1)
+                    .max(1) as f64;
+                (
+                    *x - 10.0,
+                    *y - 4.0,
+                    *x + max_chars * font_size * 0.68 + 20.0,
+                    *y + lines_cnt * font_size * 1.25 + 12.0,
+                )
+            }
+            Annotation::SpeechBubble { .. } => {
+                self.speech_bubble_bounds().unwrap_or((0.0, 0.0, 0.0, 0.0))
+            }
+        }
+    }
+
     /// Rotates coordinates 90° clockwise given the previous image height `old_h`.
     pub fn rotate_90_cw(&mut self, old_h: f64) {
         match self {
@@ -1009,6 +1118,79 @@ pub fn render_final_image(base_img: &RgbaImage, annotations: &[Annotation]) -> R
     render_final_image_with_beautify(base_img, annotations, BeautifyStyle::None)
 }
 
+/// Default breathing room added around out-of-bounds annotations on dynamic canvas expansion.
+pub const CANVAS_EXPAND_MARGIN: f64 = 16.0;
+
+/// Virtual expanded canvas extents around the screenshot base image.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CanvasBounds {
+    pub ext_left: f64,
+    pub ext_top: f64,
+    pub ext_right: f64,
+    pub ext_bottom: f64,
+    pub total_w: f64,
+    pub total_h: f64,
+}
+
+impl CanvasBounds {
+    /// Returns `true` when any side extends beyond the original screenshot dimensions.
+    pub fn is_expanded(self) -> bool {
+        self.ext_left > 0.0 || self.ext_top > 0.0 || self.ext_right > 0.0 || self.ext_bottom > 0.0
+    }
+}
+
+/// Computes minimal virtual canvas extensions needed to enclose `(img_w, img_h)` and all annotations.
+pub fn compute_canvas_bounds(
+    img_w: f64,
+    img_h: f64,
+    items: &[Annotation],
+    preview: Option<&Annotation>,
+    margin: f64,
+) -> CanvasBounds {
+    let mut min_x = 0.0_f64;
+    let mut min_y = 0.0_f64;
+    let mut max_x = img_w;
+    let mut max_y = img_h;
+
+    for ann in items.iter().chain(preview) {
+        let (ax0, ay0, ax1, ay1) = ann.bounds();
+        min_x = min_x.min(ax0);
+        min_y = min_y.min(ay0);
+        max_x = max_x.max(ax1);
+        max_y = max_y.max(ay1);
+    }
+
+    let ext_left = if min_x < 0.0 {
+        (-min_x + margin).ceil()
+    } else {
+        0.0
+    };
+    let ext_top = if min_y < 0.0 {
+        (-min_y + margin).ceil()
+    } else {
+        0.0
+    };
+    let ext_right = if max_x > img_w {
+        (max_x - img_w + margin).ceil()
+    } else {
+        0.0
+    };
+    let ext_bottom = if max_y > img_h {
+        (max_y - img_h + margin).ceil()
+    } else {
+        0.0
+    };
+
+    CanvasBounds {
+        ext_left,
+        ext_top,
+        ext_right,
+        ext_bottom,
+        total_w: ext_left + img_w + ext_right,
+        total_h: ext_top + img_h + ext_bottom,
+    }
+}
+
 /// Renders base image + annotations + optional beautify gradient frame & rounded shadow.
 pub fn render_final_image_with_beautify(
     base_img: &RgbaImage,
@@ -1019,9 +1201,10 @@ pub fn render_final_image_with_beautify(
     let base_surface = rgba_to_cairo_surface(&blurred)?;
     let img_w = blurred.width() as f64;
     let img_h = blurred.height() as f64;
+    let bounds = compute_canvas_bounds(img_w, img_h, annotations, None, CANVAS_EXPAND_MARGIN);
     let pad = beautify.padding();
-    let out_w = (img_w + pad * 2.0).round() as i32;
-    let out_h = (img_h + pad * 2.0).round() as i32;
+    let out_w = (bounds.total_w + pad * 2.0).round() as i32;
+    let out_h = (bounds.total_h + pad * 2.0).round() as i32;
 
     let mut out_surface = cairo::ImageSurface::create(cairo::Format::ARgb32, out_w, out_h)
         .map_err(|e| anyhow!("Ausgabe-Surface fehlgeschlagen: {e}"))?;
@@ -1031,19 +1214,22 @@ pub fn render_final_image_with_beautify(
             .map_err(|e| anyhow!("Cairo-Kontext fehlgeschlagen: {e}"))?;
 
         if pad > 0.0 {
-            draw_beautify_backdrop_and_clip(&cr, beautify, img_w, img_h)?;
+            draw_beautify_backdrop_and_clip(&cr, beautify, bounds.total_w, bounds.total_h)?;
             cr.save()?;
-            draw_rounded_rect(&cr, pad, pad, img_w, img_h, 14.0);
+            draw_rounded_rect(&cr, pad, pad, bounds.total_w, bounds.total_h, 14.0);
             cr.clip();
-            cr.translate(pad, pad);
+            cr.translate(pad + bounds.ext_left, pad + bounds.ext_top);
             cr.set_source_surface(&base_surface, 0.0, 0.0)?;
             cr.paint()?;
             draw_vector_annotations(&cr, annotations, None, img_w, img_h)?;
             cr.restore()?;
         } else {
+            cr.save()?;
+            cr.translate(bounds.ext_left, bounds.ext_top);
             cr.set_source_surface(&base_surface, 0.0, 0.0)?;
             cr.paint()?;
             draw_vector_annotations(&cr, annotations, None, img_w, img_h)?;
+            cr.restore()?;
         }
     }
 
@@ -1489,6 +1675,7 @@ fn wrap_text(cr: &cairo::Context, text: &str, max_width: f64) -> Result<Vec<Stri
     Ok(lines)
 }
 
+#[cfg(test)]
 /// Expands `img` on any side where `(min_x, min_y, max_x, max_y)` extends beyond the
 /// current image bounds, adding `margin` pixels of breathing room and translating
 /// all annotations by `(left, top)` so coordinates stay aligned.
@@ -1895,5 +2082,71 @@ mod tests {
         assert!(expanded_rb.width() > 100);
         assert!(expanded_rb.height() > 80);
         assert_eq!(expanded_rb.get_pixel(0, 0).0, [10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn compute_canvas_bounds_grows_and_shrinks_dynamically() {
+        let mut items = vec![Annotation::SpeechBubble {
+            x: -25.0,
+            y: -15.0,
+            w: 60.0,
+            h: 40.0,
+            tail_x: 150.0,
+            tail_y: 110.0,
+            text: "Out".into(),
+            fill: Color::WHITE,
+            border: Color::RED,
+            text_color: Color::BLACK,
+            font_size: 14.0,
+        }];
+        let grown = compute_canvas_bounds(100.0, 80.0, &items, None, 16.0);
+        assert!(grown.is_expanded());
+        assert!(grown.ext_left > 0.0);
+        assert!(grown.ext_top > 0.0);
+        assert!(grown.ext_right > 0.0);
+        assert!(grown.ext_bottom > 0.0);
+        assert_eq!(grown.total_w, grown.ext_left + 100.0 + grown.ext_right);
+        assert_eq!(grown.total_h, grown.ext_top + 80.0 + grown.ext_bottom);
+
+        // Moving the annotation back inside the screenshot shrinks extensions to 0.
+        items[0] = Annotation::Rectangle {
+            x: 10.0,
+            y: 10.0,
+            w: 30.0,
+            h: 20.0,
+            color: Color::RED,
+            fill: Color::TRANSPARENT,
+            line_width: 2.0,
+        };
+        let shrunk = compute_canvas_bounds(100.0, 80.0, &items, None, 16.0);
+        assert!(!shrunk.is_expanded());
+        assert_eq!(shrunk.total_w, 100.0);
+        assert_eq!(shrunk.total_h, 80.0);
+    }
+
+    #[test]
+    fn render_final_image_preserves_transparent_margins_for_out_of_bounds_bubble() {
+        let base = RgbaImage::from_pixel(60, 40, Rgba([20, 40, 60, 255]));
+        let items = vec![Annotation::SpeechBubble {
+            x: 90.0,
+            y: 5.0,
+            w: 70.0,
+            h: 35.0,
+            tail_x: 75.0,
+            tail_y: 25.0,
+            text: "Hi".into(),
+            fill: Color::WHITE,
+            border: Color::RED,
+            text_color: Color::BLACK,
+            font_size: 14.0,
+        }];
+        let rendered = render_final_image(&base, &items).unwrap();
+        assert!(rendered.width() > 60);
+        // Base screenshot pixel at top-left stays intact
+        assert_eq!(rendered.get_pixel(0, 0).0, [20, 40, 60, 255]);
+        // Empty margin corner in expanded region stays transparent (alpha == 0)
+        assert_eq!(rendered.get_pixel(rendered.width() - 1, 0)[3], 0);
+        // Speech bubble interior rendered in the expanded right region is opaque white
+        assert_eq!(rendered.get_pixel(110, 20).0, [255, 255, 255, 255]);
     }
 }

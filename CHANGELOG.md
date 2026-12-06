@@ -7,8 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-06
+
+### Added
+- **Live-Growing & Shrinking Transparent Editor Canvas:** Moving or drawing annotations beyond the screenshot edges now dynamically expands (and shrinks back) the virtual canvas live during drag, renders a light/dark gray transparency checkerboard behind the canvas with a subtle screenshot outline, and preserves true alpha transparency on copy/export.
+- **Wayland `GlobalShortcuts` Portal Integration:** Registered host app identity (`ashpd::register_host_app`) and added a native `org.freedesktop.portal.GlobalShortcuts` listener plus interactive "Configure in Portal" action in Preferences so global shortcuts work reliably across Wayland desktops and strict Snap packages (localized in all 17 languages).
+
 ### Changed
+- **Minimum Editor Window Size:** Enforced icon-size-aware minimum editor window dimensions so all sidebar tools and bottom-bar zoom/action buttons stay visible even on tiny screenshots.
+- **Portal-First Keyboard Shortcuts UI:** Streamlined Preferences → Keyboard Shortcuts into a clean 1–2 row Portal-first flow on Wayland desktops (showing active portal bindings live, opening the system dialog via a single **Configure…** button, automatically cleaning duplicate legacy GNOME `custom-keybindings`, and keeping manual shortcut fields only as a fallback when no portal is available).
+- **Minimalist 2-Color Tray Icon:** Simplified the top-bar tray emblem in `src/tray.rs` to a flat GNOME Blue rounded square with bold white viewfinder corner brackets (removing gradients, the inner aperture ring, and accent dot) for crisp legibility at small panel sizes.
+- **Editor Bottom Color & Style Bar:** Moved the editor color palette (left-aligned), stroke/fill/frame/transform controls, and zoom controls (right-aligned) into a clean bottom bar below the canvas, leaving a single uncluttered `HeaderBar` at the top and showing the pixelation strength control contextually only when Pixelate (`9`) is active or selected.
 - **Trunk-based workflow:** Removed the long-lived `develop` branch; short-lived branches are merged into `main` via Pull Request. CI now runs once per PR (`pull_request` into `main`) and on `push` to `main`, and Dependabot targets `main`.
+
+### Fixed
+- **Editor Left Tool Sidebar Styling:** Removed unintended horizontal `.linked` styling from the vertical tool sidebar so the Pointer/Select button and all other tool buttons share identical rounded styling.
+- **Post-Login `GlobalShortcuts` Portal Re-arming:** Persisted portal-configured state (`portal_shortcuts_configured`) and read saved GNOME portal bindings directly so `BindShortcuts` silently re-arms `Print` on daemon startup/reboot even though fresh `xdg-desktop-portal-gnome` sessions return empty `ListShortcuts`, with login retry backoff and live `ShortcutsChanged` sync.
+- **Preferences Window on Wayland:** Replaced the parentless `adw::PreferencesDialog` with a singleton-guarded `adw::ApplicationWindow` (`ToolbarView` + `HeaderBar` + `ToastOverlay`), fixing opening Preferences directly from the tray menu or CLI when no other VeloShot window is open.
+- **Host vs. Snap Detection:** `is_running_in_snap()` now verifies `SNAP_NAME` and executable path so host binaries launched from Snap terminals/IDEs no longer misread inherited `$SNAP` environment variables (ensuring `veloshot quit`, autostart, and D-Bus forwarding work reliably).
 
 ## [0.1.2] - 2026-11-28
 

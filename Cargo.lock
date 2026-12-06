@@ -1709,13 +1709,14 @@ dependencies = [
 
 [[package]]
 name = "veloshot"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ashpd",
  "async-channel",
  "chrono",
  "dirs",
+ "futures-util",
  "gtk4",
  "image",
  "ksni",
