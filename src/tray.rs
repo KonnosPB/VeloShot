@@ -436,7 +436,7 @@ mod tests {
                     && icon.data[bracket + 3] > 180
             );
             // Strictly 2-color palette (blue + white): no warm/orange third-color pixels
-            for px in icon.data.chunks_exact(4) {
+            for px in icon.data.as_chunks::<4>().0 {
                 assert!(!(px[1] > 200 && px[3] < 100));
             }
         }
