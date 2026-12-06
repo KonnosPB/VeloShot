@@ -173,16 +173,12 @@ impl EditorState {
     }
 }
 
-fn draw_transparency_checkerboard(cr: &cairo::Context, w: f64, h: f64) {
+fn build_checkerboard_pattern() -> Option<cairo::SurfacePattern> {
     let tile = 12_i32;
     let size = tile * 2;
-    let Ok(pat_surf) = cairo::ImageSurface::create(cairo::Format::Rgb24, size, size) else {
-        return;
-    };
+    let pat_surf = cairo::ImageSurface::create(cairo::Format::Rgb24, size, size).ok()?;
     {
-        let Ok(pcr) = cairo::Context::new(&pat_surf) else {
-            return;
-        };
+        let pcr = cairo::Context::new(&pat_surf).ok()?;
         pcr.set_source_rgb(0.58, 0.60, 0.64);
         let _ = pcr.paint();
         pcr.set_source_rgb(0.40, 0.42, 0.46);
@@ -193,12 +189,25 @@ fn draw_transparency_checkerboard(cr: &cairo::Context, w: f64, h: f64) {
     let pattern = cairo::SurfacePattern::create(&pat_surf);
     pattern.set_extend(cairo::Extend::Repeat);
     pattern.set_filter(cairo::Filter::Nearest);
-    let _ = cr.save();
-    cr.rectangle(0.0, 0.0, w, h);
-    cr.clip();
-    let _ = cr.set_source(&pattern);
-    let _ = cr.paint();
-    let _ = cr.restore();
+    Some(pattern)
+}
+
+fn draw_transparency_checkerboard(cr: &cairo::Context, w: f64, h: f64) {
+    thread_local! {
+        static CHECKERBOARD_PATTERN: std::cell::OnceCell<Option<cairo::SurfacePattern>> =
+            const { std::cell::OnceCell::new() };
+    }
+    CHECKERBOARD_PATTERN.with(|cell| {
+        let Some(pattern) = cell.get_or_init(build_checkerboard_pattern).as_ref() else {
+            return;
+        };
+        let _ = cr.save();
+        cr.rectangle(0.0, 0.0, w, h);
+        cr.clip();
+        let _ = cr.set_source(pattern);
+        let _ = cr.paint();
+        let _ = cr.restore();
+    });
 }
 
 /// Opens the annotation editor for `image` (optionally linked to a `HistoryItem`).

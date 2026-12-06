@@ -389,12 +389,18 @@ fn persist_portal_shortcuts_configured() {
     }
 }
 
+fn session_path_eq<S: serde::Serialize>(session: &S, handle: &str) -> bool {
+    matches!(
+        serde_json::to_value(session),
+        Ok(serde_json::Value::String(path)) if path == handle
+    )
+}
+
 fn session_matches_handle(
     session: Option<&Session<'_, GlobalShortcuts<'_>>>,
     handle: &str,
 ) -> bool {
-    let expected_dbg = format!("Session({handle:?})");
-    session.is_some_and(|s| format!("{s:?}") == expected_dbg)
+    session.is_some_and(|s| session_path_eq(s, handle))
 }
 
 type ShortcutsChangedStream<'a> =
@@ -1428,5 +1434,16 @@ mod tests {
         let debug_repr = format!("{filtered:?}");
         assert!(debug_repr.contains("\"capture\""));
         assert!(!debug_repr.contains("\"history\""));
+    }
+
+    #[test]
+    fn serialized_session_path_matching_avoids_debug_formatting() {
+        let obj = "/org/freedesktop/portal/desktop/session/1_42/ashpd_test";
+        assert!(session_path_eq(&obj, obj));
+        assert!(!session_path_eq(
+            &obj,
+            "/org/freedesktop/portal/desktop/session/1_42/other"
+        ));
+        assert!(!session_path_eq(&42_u32, "42"));
     }
 }
