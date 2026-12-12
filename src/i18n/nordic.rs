@@ -1463,6 +1463,13 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
                 "Valitse avaako viivästetty kaappaus aluevalinnan vai tallentaako se koko näytön heti",
             )
         }
+        "Text color for text & speech bubbles" => pick(
+            lang,
+            "Textfärg för text och pratbubblor",
+            "Tekstfarve til tekst og talebobler",
+            "Tekstfarge for tekst og snakkebobler",
+            "Tekstin väri tekstille ja puhekuplille",
+        ),
 
         _ => None,
     }

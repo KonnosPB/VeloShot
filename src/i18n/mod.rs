@@ -424,6 +424,7 @@ mod tests {
         "Duration used for delayed capture in the main window &amp; overlay",
         "Delayed Capture Mode",
         "Choose whether delayed capture opens region selection or saves fullscreen immediately",
+        "Text color for text & speech bubbles",
     ];
 
     #[test]

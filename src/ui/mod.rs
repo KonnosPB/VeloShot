@@ -291,7 +291,7 @@ pub fn install_css() {
     );
     for (idx, (_, color)) in crate::annotations::Color::PALETTE.iter().enumerate() {
         css.push_str(&format!(
-            "button.swatch-{idx} {{ background: rgb({},{},{}); }}\n",
+            ".swatch-chip.swatch-{idx}, button.swatch-{idx} {{ background: rgb({},{},{}); }}\n",
             (color.r * 255.0) as u8,
             (color.g * 255.0) as u8,
             (color.b * 255.0) as u8

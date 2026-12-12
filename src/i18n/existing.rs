@@ -1764,6 +1764,14 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
                 "Scegli se la cattura ritardata apre la selezione o salva subito lo schermo intero",
             )
         }
+        "Text color for text & speech bubbles" => pick(
+            lang,
+            "Χρώμα κειμένου για κείμενο & συννεφάκια ομιλίας",
+            "Couleur du texte pour texte et bulles",
+            "Color del texto para texto y globos",
+            "Tekstkleur voor tekst en tekstballonnen",
+            "Colore testo per testo e fumetti",
+        ),
 
         _ => None,
     }
