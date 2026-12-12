@@ -176,21 +176,6 @@ pub fn spawn_interactive_capture_async() -> async_channel::Receiver<Result<RgbaI
     rx
 }
 
-/// Waits `delay_secs` seconds and then captures the fullscreen desktop.
-pub fn spawn_delayed_capture_async(
-    delay_secs: u64,
-) -> async_channel::Receiver<std::result::Result<RgbaImage, CaptureError>> {
-    let (tx, rx) = async_channel::bounded(1);
-    tokio_runtime().spawn(async move {
-        if delay_secs > 0 {
-            tokio::time::sleep(Duration::from_secs(delay_secs)).await;
-        }
-        let res = capture_fullscreen_async().await;
-        let _ = tx.send(res).await;
-    });
-    rx
-}
-
 /// Crops an `RgbaImage` to `(x, y, w, h)` with strict bounds validation.
 pub fn crop_region(img: &RgbaImage, x: u32, y: u32, w: u32, h: u32) -> Result<RgbaImage> {
     if w == 0 || h == 0 {

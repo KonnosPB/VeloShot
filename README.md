@@ -25,7 +25,8 @@ Ein schnelles, flüssiges Screenshot-Werkzeug in **Rust** mit **GTK4 + Libadwait
 
 ### Funktionen
 
-- **Präzise Bereichsaufnahme & schwebende Mini-Leiste:** GPU-gerendertes Vollbild-Overlay über `xdg-desktop-portal` (`ashpd`) mit Vollbild-Fadenkreuz, **6×-Live-Lupe** und transparenter Mini-Leiste (**Auswahl**, **Monitor-Auswahl** mit Live-Hervorhebung, **Fenster** über GNOME-Portal, **3s/5s-Timer** sowie **Oben/Unten-Wechsel**), die beim Ziehen automatisch ausgeblendet wird.
+- **Präzise 1:1-Bereichsaufnahme pro Monitor & schwebende Mini-Leiste:** GPU-gerenderte Vollbild-Overlays über `xdg-desktop-portal` (`ashpd`) öffnen sich **nativ 1:1 auf jedem Monitor** (ohne Quetschen auf Multi-Monitor-Setups) mit Vollbild-Fadenkreuz, **6×-Live-Lupe** und transparenter Mini-Leiste (**Auswahl**, **Monitor-Auswahl** mit Live-Hervorhebung, **Fenster** über GNOME-Portal, **3s/5s/10s- & benutzerdefinierter Timer** sowie **Oben/Unten-Wechsel**), die beim Ziehen automatisch ausgeblendet wird.
+- **Zeitverzögerte Aufnahme mit Live-Countdown:** Startbar über das **Tray-Untermenü**, das **Hauptfenster** (Split-Button mit `3 s` / `5 s` / `10 s` sowie frei wählbarer Dauer `1..=60 s`), die **Overlay-Mini-Leiste** oder per **CLI** (`--delay` / `-d`). Zeigt einen **Live-Countdown direkt im Tray-Icon** plus ein kompaktes, abbrechbares Countdown-Fenster (`Esc` oder Klick auf Tray/Abbrechen) und unterstützt wahlweise das **1:1-Auswahl-Overlay** oder **direkte Vollbild-Aufnahme** (`--fullscreen`).
 - **Interaktives 60+ FPS Verlaufs-Karussell:** Große Live-Vorschau mit **5 % transparentem Außenrand**, Datum und Metadaten kompakt unten links, animiertem Oben/Unten-Wechsel und flüssiger Steuerung per Tastatur, Mausrad oder Trackpad. Konfigurierbare Position: **Oben**, **Unten** oder **Zentral**.
 - **Integrierter Annotations- & Bearbeitungs-Editor:**
   - **Auswählen & Verschieben** (`V`, `Entf` zum Löschen, Doppelklick auf Text/Sprechblase zum direkten Nachbearbeiten)
@@ -70,7 +71,9 @@ Weitere Optionen für [`install-local.sh`](install-local.sh):
 
 ```bash
 veloshot           # Bereichsaufnahme direkt starten + Tray-Icon aktiv halten
-veloshot capture   # Bereichsaufnahme sofort starten
+veloshot capture                    # Bereichsaufnahme sofort starten
+veloshot capture --delay 5          # Verzögerte Aufnahme mit 5s-Countdown starten
+veloshot capture -d 5 --fullscreen  # Nach 5s direkt Vollbild aufnehmen
 veloshot history   # Verlaufs-Karussell öffnen
 veloshot window    # Hauptfenster öffnen
 veloshot settings  # Einstellungen öffnen
@@ -82,7 +85,7 @@ veloshot --help    # Hilfe anzeigen
 
 ### Tastenkürzel in der App
 
-- **Aufnahme-Overlay:** Ziehen zum Auswählen, `Enter` für Vollbild, `Esc` oder Rechtsklick zum Abbrechen.
+- **Aufnahme-Overlay:** Ziehen zum Auswählen, `Enter` für den aktiven Monitor, `Umschalt+Enter` für alle Monitore gemeinsam, `Esc` oder Rechtsklick zum Abbrechen.
 - **Karussell:** `Links`/`Rechts` (oder `Hoch`/`Runter`) navigieren, `Enter` / `Strg+C` kopieren, `E` im Editor öffnen, `Strg+S` speichern, `Entf` löschen, `N` neue Aufnahme, `,` Einstellungen, `Esc` schließen.
 - **Editor:** `V` Auswählen/Verschieben (`Entf` löscht), `1` Rechteck, `2` Pfeil, `3` Ellipse, `4` Textmarker, `5` Freihand, `6` Schritte (1-2-3), `7` Text, `8` Sprechblase, `9` Verpixeln, `0` Spotlight, `C` Zuschneiden, `Strg+Mausrad` Zoom, `Strg+Z` / `Strg+Y` Rückgängig/Wiederholen, `Strg+C` Kopieren, `Strg+S` Exportieren, `Esc` Schließen.
 
@@ -114,7 +117,8 @@ A fast, fluid screenshot tool written in **Rust** with **GTK4 + Libadwaita**, sp
 
 ### Features
 
-- **Precision Region Capture & Floating Mini-Bar:** Fullscreen GPU-rendered overlay via `xdg-desktop-portal` (`ashpd`) with full-screen crosshair, **6× live zoom loupe**, and a translucent floating mini-bar (**Selection**, per-**Monitor** picker with live hover highlight, **Window** via GNOME portal, **3s/5s** timer, and **Top/Bottom** flip) that auto-fades while dragging.
+- **Precision 1:1 Per-Monitor Capture & Floating Mini-Bar:** GPU-rendered fullscreen overlays via `xdg-desktop-portal` (`ashpd`) open **natively 1:1 on each monitor** (no multi-monitor squishing) with full-screen crosshair, **6× live zoom loupe**, and a translucent floating mini-bar (**Selection**, per-**Monitor** picker with live hover highlight, **Window** via GNOME portal, **3s/5s/10s & custom timer**, and **Top/Bottom** flip) that auto-fades while dragging.
+- **Delayed Screenshot Capture with Live Countdown:** Triggerable from the **tray submenu**, **main window** (SplitButton with `3 s` / `5 s` / `10 s` presets plus custom `1..=60 s` duration), **overlay mini-bar**, or **CLI** (`--delay` / `-d`). Displays a **live countdown badge in the top-bar tray icon** alongside a cancelable floating countdown pill (`Esc` or click tray/Cancel), and supports either opening the **1:1 region overlay** or capturing **fullscreen directly** (`--fullscreen`).
 - **Interactive 60+ FPS Carousel History:** Full-size live preview with a **5% translucent outer border**, date and metadata neatly grouped at the bottom-left, animated top/bottom dock flip, and smooth keyboard/wheel/trackpad browsing. Configurable placement: **Top**, **Bottom**, or **Center**.
 - **Built-in Annotation & Manipulation Studio:**
   - **Select & Move** (`V`, `Delete` to remove selected object, double-click Text/Speech Bubble for inline editing)
@@ -159,7 +163,9 @@ Additional flags for [`install-local.sh`](install-local.sh):
 
 ```bash
 veloshot           # Start region capture directly + keep tray active
-veloshot capture   # Start region capture immediately
+veloshot capture                    # Start region capture immediately
+veloshot capture --delay 5          # Start delayed capture with 5s live countdown
+veloshot capture -d 5 --fullscreen  # Capture fullscreen directly after 5s countdown
 veloshot history   # Open carousel history
 veloshot window    # Open main hub window
 veloshot settings  # Open preferences dialog
@@ -171,7 +177,7 @@ veloshot --help    # Show CLI help
 
 ### Keyboard Shortcuts Inside the App
 
-- **Capture Overlay:** Drag to select, `Enter` for fullscreen, `Esc` or right-click to cancel.
+- **Capture Overlay:** Drag to select, `Enter` for the active monitor, `Shift+Enter` for all monitors combined, `Esc` or right-click to cancel.
 - **Carousel:** `Left`/`Right` (or `Up`/`Down`) to navigate, `Enter` / `Ctrl+C` to copy, `E` to edit, `Ctrl+S` to save, `Delete` to remove, `N` for new capture, `,` for settings, `Esc` to close.
 - **Editor:** `V` Select/Move (`Delete` remove), `1` Rectangle, `2` Arrow, `3` Ellipse, `4` Highlighter, `5` Freehand, `6` Step Badges (1-2-3), `7` Text, `8` Speech Bubble, `9` Pixelate/Blur, `0` Spotlight, `C` Crop, `Ctrl+Scroll` Zoom, `Ctrl+Z` / `Ctrl+Y` Undo/Redo, `Ctrl+C` Copy, `Ctrl+S` Export, `Esc` Close.
 

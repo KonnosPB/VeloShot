@@ -10,7 +10,8 @@ use libadwaita as adw;
 
 use crate::clipboard::copy_text_to_clipboard;
 use crate::config::{
-    APP_ID, AfterCaptureAction, AppConfig, CarouselPosition, Language, default_filename_pattern,
+    APP_ID, AfterCaptureAction, AppConfig, CarouselPosition, DelayedCaptureMode, Language,
+    default_filename_pattern,
 };
 use crate::i18n::tr;
 use crate::ui::{AppState, plain_toast};
@@ -311,6 +312,58 @@ fn build_preferences_page(
         let _ = cfg.save();
     });
     capture_group.add(&clipboard_row);
+
+    let delay_adj = Adjustment::new(
+        state.config.borrow().custom_delay_secs as f64,
+        1.0,
+        60.0,
+        1.0,
+        5.0,
+        0.0,
+    );
+    let delay_row = adw::SpinRow::builder()
+        .title(tr(
+            "Standard-Verzögerung (Sek.)",
+            "Default Timer Delay (sec)",
+        ))
+        .subtitle(tr(
+            "Zeit für die verzögerte Aufnahme im Hauptfenster &amp; Overlay",
+            "Duration used for delayed capture in the main window &amp; overlay",
+        ))
+        .adjustment(&delay_adj)
+        .digits(0)
+        .build();
+
+    let state_delay = state.clone();
+    delay_row.connect_value_notify(move |row| {
+        let secs = row.value().round().clamp(1.0, 60.0) as u64;
+        let mut cfg = state_delay.config.borrow_mut();
+        cfg.custom_delay_secs = secs;
+        let _ = cfg.save();
+    });
+    capture_group.add(&delay_row);
+
+    let delayed_mode_labels: Vec<&str> =
+        DelayedCaptureMode::ALL.iter().map(|m| m.label()).collect();
+    let delayed_mode_model = StringList::new(&delayed_mode_labels);
+    let delayed_mode_row = adw::ComboRow::builder()
+        .title(tr("Modus nach Zeitverzögerung", "Delayed Capture Mode"))
+        .subtitle(tr(
+            "Legt fest, ob nach Ablauf die Bereichsauswahl startet oder direkt Vollbild aufgenommen wird",
+            "Choose whether delayed capture opens region selection or saves fullscreen immediately",
+        ))
+        .model(&delayed_mode_model)
+        .selected(state.config.borrow().delayed_capture_mode.to_index())
+        .build();
+
+    let state_dmode = state.clone();
+    delayed_mode_row.connect_selected_notify(move |row| {
+        let mode = DelayedCaptureMode::from_index(row.selected());
+        let mut cfg = state_dmode.config.borrow_mut();
+        cfg.delayed_capture_mode = mode;
+        let _ = cfg.save();
+    });
+    capture_group.add(&delayed_mode_row);
 
     // Default save folder row (defaults to ~/Bilder/VeloShot or ~/Pictures/VeloShot)
     let save_dir_text = gtk4::glib::markup_escape_text(

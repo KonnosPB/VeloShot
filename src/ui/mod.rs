@@ -7,19 +7,27 @@ pub mod main_window;
 pub mod overlay;
 pub mod preferences;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk4::{
-    CssProvider, STYLE_PROVIDER_PRIORITY_APPLICATION, gdk,
+    CssProvider, STYLE_PROVIDER_PRIORITY_APPLICATION, gdk, glib,
     prelude::{BoxExt, ButtonExt, GtkApplicationExt, GtkWindowExt, WidgetExt},
 };
 use libadwaita as adw;
 
 use crate::capture::CaptureError;
-use crate::config::{APP_ID, AfterCaptureAction, AppConfig};
+use crate::config::{APP_ID, AfterCaptureAction, AppConfig, DelayedCaptureMode};
 use crate::history::{HistoryItem, HistoryStore};
 use crate::i18n::tr;
+use crate::tray::TrayController;
+
+/// Active delayed-capture countdown state for cancellation from tray, IPC, Esc, or UI.
+pub struct ActiveCountdown {
+    cancelled: Rc<Cell<bool>>,
+    programmatic_close: Rc<Cell<bool>>,
+    window: Option<gtk4::Window>,
+}
 
 /// Shared runtime state passed across windows inside the single-instance GTK application.
 #[derive(Clone)]
@@ -27,6 +35,8 @@ pub struct AppState {
     pub app: adw::Application,
     pub config: Rc<RefCell<AppConfig>>,
     pub store: HistoryStore,
+    pub tray: Rc<RefCell<TrayController>>,
+    pub active_countdown: Rc<RefCell<Option<ActiveCountdown>>>,
 }
 
 impl AppState {
@@ -35,7 +45,13 @@ impl AppState {
             app,
             config: Rc::new(RefCell::new(AppConfig::load())),
             store: HistoryStore::new_default(),
+            tray: Rc::new(RefCell::new(TrayController::noop())),
+            active_countdown: Rc::new(RefCell::new(None)),
         }
+    }
+
+    pub fn set_tray_controller(&self, ctrl: TrayController) {
+        *self.tray.borrow_mut() = ctrl;
     }
 
     pub fn reload_config(&self) {
@@ -252,6 +268,24 @@ pub fn install_css() {
         .editor-sidebar.entering-left {
             opacity: 0.0;
             transform: translateX(-18px);
+        }
+        .countdown-pill {
+            background-color: rgba(20, 22, 28, 0.90);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            border-radius: 18px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.50);
+            color: #f3f4f6;
+            padding: 14px 20px;
+        }
+        .countdown-digits {
+            font-size: 32px;
+            font-weight: 800;
+            font-variant-numeric: tabular-nums;
+            color: #6ea8fe;
+        }
+        .countdown-subtitle {
+            font-size: 13px;
+            color: rgba(243, 244, 246, 0.85);
         }
         "#,
     );
@@ -479,8 +513,58 @@ fn request_screenshot_permission_and_capture(
     });
 }
 
+/// Cancels any active delayed-capture countdown, hides its pill, and clears the tray badge.
+pub fn cancel_active_countdown(state: &AppState) {
+    if let Some(active) = state.active_countdown.borrow_mut().take() {
+        active.cancelled.set(true);
+        active.programmatic_close.set(true);
+        if let Some(win) = active.window {
+            win.close();
+        }
+    }
+    state.tray.borrow().set_countdown(None);
+}
+
+async fn execute_portal_capture_and_route(
+    state: AppState,
+    parent_to_hide: Option<gtk4::Window>,
+    capture_fullscreen: bool,
+) {
+    let rx = crate::capture::spawn_capture_async();
+    let result = rx.recv().await;
+    match result {
+        Ok(Ok(full_img)) => {
+            if capture_fullscreen {
+                handle_captured_region(state, full_img);
+            } else {
+                overlay::open_region_overlay(state, full_img);
+            }
+        }
+        Ok(Err(CaptureError::PermissionRequired(_))) => {
+            request_screenshot_permission_and_capture(state, parent_to_hide);
+        }
+        Ok(Err(CaptureError::Cancelled)) => {
+            if let Some(win) = &parent_to_hide {
+                win.set_visible(true);
+            }
+        }
+        Ok(Err(err)) => {
+            if let Some(win) = &parent_to_hide {
+                win.set_visible(true);
+            }
+            crate::logging::log_warn("Aufnahme", &err.to_string());
+        }
+        Err(_) => {
+            if let Some(win) = &parent_to_hide {
+                win.set_visible(true);
+            }
+        }
+    }
+}
+
 /// Starts an interactive capture flow and executes the configured post-capture action.
 pub fn trigger_capture_flow(state: AppState, parent_to_hide: Option<gtk4::Window>) {
+    cancel_active_countdown(&state);
     if let Some(win) = &parent_to_hide {
         win.set_visible(false);
     }
@@ -490,32 +574,7 @@ pub fn trigger_capture_flow(state: AppState, parent_to_hide: Option<gtk4::Window
         if parent_to_hide.is_some() {
             gtk4::glib::timeout_future(std::time::Duration::from_millis(120)).await;
         }
-        let rx = crate::capture::spawn_capture_async();
-        let result = rx.recv().await;
-        match result {
-            Ok(Ok(full_img)) => {
-                overlay::open_region_overlay(state, full_img);
-            }
-            Ok(Err(CaptureError::PermissionRequired(_))) => {
-                request_screenshot_permission_and_capture(state, parent_to_hide);
-            }
-            Ok(Err(CaptureError::Cancelled)) => {
-                if let Some(win) = &parent_to_hide {
-                    win.set_visible(true);
-                }
-            }
-            Ok(Err(err)) => {
-                if let Some(win) = &parent_to_hide {
-                    win.set_visible(true);
-                }
-                crate::logging::log_warn("Aufnahme", &err.to_string());
-            }
-            Err(_) => {
-                if let Some(win) = &parent_to_hide {
-                    win.set_visible(true);
-                }
-            }
-        }
+        execute_portal_capture_and_route(state, parent_to_hide, false).await;
     });
 }
 
@@ -532,19 +591,162 @@ pub fn trigger_interactive_capture(state: AppState) {
     });
 }
 
-/// Waits `delay_secs` seconds and then opens the interactive region overlay.
-pub fn trigger_delayed_capture(state: AppState, delay_secs: u64) {
-    let rx = crate::capture::spawn_delayed_capture_async(delay_secs);
-    gtk4::glib::MainContext::default().spawn_local(async move {
-        match rx.recv().await {
-            Ok(Ok(full_img)) => overlay::open_region_overlay(state, full_img),
-            Ok(Err(CaptureError::PermissionRequired(_))) => {
-                request_screenshot_permission_and_capture(state, None);
+/// Runs a live, cancelable countdown (`delay_secs`) with tray badge + floating pill, then captures.
+pub fn trigger_delayed_capture(
+    state: AppState,
+    delay_secs: u64,
+    parent_to_hide: Option<gtk4::Window>,
+    fullscreen_override: Option<bool>,
+) {
+    cancel_active_countdown(&state);
+    if let Some(win) = &parent_to_hide {
+        win.set_visible(false);
+    }
+
+    let capture_fullscreen = fullscreen_override.unwrap_or_else(|| {
+        state.config.borrow().delayed_capture_mode == DelayedCaptureMode::Fullscreen
+    });
+
+    if delay_secs == 0 {
+        gtk4::glib::MainContext::default().spawn_local(async move {
+            if parent_to_hide.is_some() {
+                gtk4::glib::timeout_future(std::time::Duration::from_millis(120)).await;
             }
-            Ok(Err(CaptureError::Cancelled)) => {}
-            Ok(Err(err)) => crate::logging::log_warn("Verzögerte Aufnahme", &err.to_string()),
-            Err(_) => {}
+            execute_portal_capture_and_route(state, parent_to_hide, capture_fullscreen).await;
+        });
+        return;
+    }
+
+    let cancelled = Rc::new(Cell::new(false));
+    let programmatic_close = Rc::new(Cell::new(false));
+
+    let digits_lbl = gtk4::Label::builder()
+        .label(delay_secs.to_string())
+        .css_classes(["countdown-digits"])
+        .width_chars(2)
+        .xalign(0.5)
+        .build();
+    let sub_lbl = gtk4::Label::builder()
+        .label(
+            tr("Aufnahme in {secs} s", "Capturing in {secs} s")
+                .replace("{secs}", &delay_secs.to_string()),
+        )
+        .css_classes(["countdown-subtitle"])
+        .xalign(0.0)
+        .build();
+
+    let text_col = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(2)
+        .valign(gtk4::Align::Center)
+        .build();
+    text_col.append(&sub_lbl);
+
+    let cancel_btn = gtk4::Button::builder()
+        .label(tr("Abbrechen", "Cancel"))
+        .css_classes(["destructive-action", "pill"])
+        .valign(gtk4::Align::Center)
+        .build();
+
+    let pill = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(14)
+        .valign(gtk4::Align::Center)
+        .css_classes(["countdown-pill"])
+        .build();
+    pill.append(&icons::icon_image("jas-timer", 28));
+    pill.append(&digits_lbl);
+    pill.append(&text_col);
+    pill.append(&cancel_btn);
+
+    let countdown_win = gtk4::Window::builder()
+        .application(&state.app)
+        .title(tr("Countdown — VeloShot", "Countdown — VeloShot"))
+        .decorated(false)
+        .resizable(false)
+        .css_classes(["overlay-window"])
+        .child(&pill)
+        .build();
+
+    let state_btn = state.clone();
+    cancel_btn.connect_clicked(move |_| {
+        cancel_active_countdown(&state_btn);
+    });
+
+    let esc_ctrl = gtk4::EventControllerKey::new();
+    let state_esc = state.clone();
+    esc_ctrl.connect_key_pressed(move |_, key, _, _| {
+        if key == gdk::Key::Escape {
+            cancel_active_countdown(&state_esc);
+            return glib::Propagation::Stop;
         }
+        glib::Propagation::Proceed
+    });
+    countdown_win.add_controller(esc_ctrl);
+
+    let cancel_close = Rc::clone(&cancelled);
+    let prog_close = Rc::clone(&programmatic_close);
+    let state_close = state.clone();
+    countdown_win.connect_close_request(move |_| {
+        if !prog_close.get() {
+            cancel_close.set(true);
+            state_close.tray.borrow().set_countdown(None);
+            state_close.active_countdown.borrow_mut().take();
+        }
+        glib::Propagation::Proceed
+    });
+
+    *state.active_countdown.borrow_mut() = Some(ActiveCountdown {
+        cancelled: Rc::clone(&cancelled),
+        programmatic_close: Rc::clone(&programmatic_close),
+        window: Some(countdown_win.clone()),
+    });
+
+    // Present once at start — never re-focus on ticks so menus/hover states remain undisturbed.
+    countdown_win.present();
+
+    gtk4::glib::MainContext::default().spawn_local(async move {
+        for remaining in (1..=delay_secs).rev() {
+            if cancelled.get() {
+                break;
+            }
+            digits_lbl.set_text(&remaining.to_string());
+            sub_lbl.set_text(
+                &tr("Aufnahme in {secs} s", "Capturing in {secs} s")
+                    .replace("{secs}", &remaining.to_string()),
+            );
+            state.tray.borrow().set_countdown(Some(remaining));
+
+            for _ in 0..10 {
+                if cancelled.get() {
+                    break;
+                }
+                gtk4::glib::timeout_future(std::time::Duration::from_millis(100)).await;
+            }
+        }
+
+        state.tray.borrow().set_countdown(None);
+        state.active_countdown.borrow_mut().take();
+        programmatic_close.set(true);
+        countdown_win.close();
+
+        if cancelled.get() {
+            if let Some(win) = &parent_to_hide {
+                win.set_visible(true);
+            }
+            return;
+        }
+
+        // Allow GNOME Mutter to unmap the countdown pill cleanly before capturing.
+        gtk4::glib::timeout_future(std::time::Duration::from_millis(180)).await;
+        if cancelled.get() {
+            if let Some(win) = &parent_to_hide {
+                win.set_visible(true);
+            }
+            return;
+        }
+
+        execute_portal_capture_and_route(state, parent_to_hide, capture_fullscreen).await;
     });
 }
 

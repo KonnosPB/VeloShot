@@ -33,13 +33,65 @@ impl DragState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MonitorRect {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MonitorCrop {
+    px: u32,
+    py: u32,
+    pw: u32,
+    ph: u32,
+}
+
 #[derive(Clone)]
-struct MonitorSlice {
+struct MonitorEntry {
+    monitor: gdk::Monitor,
+    rect: MonitorRect,
     tooltip: String,
-    norm_x: f64,
-    norm_y: f64,
-    norm_w: f64,
-    norm_h: f64,
+}
+
+fn compute_monitor_crops(rects: &[MonitorRect], img_w: u32, img_h: u32) -> Vec<MonitorCrop> {
+    if rects.is_empty() || img_w == 0 || img_h == 0 {
+        return Vec::new();
+    }
+
+    let min_x = rects.iter().map(|r| r.x).min().unwrap_or(0);
+    let min_y = rects.iter().map(|r| r.y).min().unwrap_or(0);
+    let max_x = rects.iter().map(|r| r.x + r.width).max().unwrap_or(1);
+    let max_y = rects.iter().map(|r| r.y + r.height).max().unwrap_or(1);
+    let union_w = (max_x - min_x).max(1) as f64;
+    let union_h = (max_y - min_y).max(1) as f64;
+
+    rects
+        .iter()
+        .map(|r| {
+            let norm_x = ((r.x - min_x) as f64 / union_w).clamp(0.0, 1.0);
+            let norm_y = ((r.y - min_y) as f64 / union_h).clamp(0.0, 1.0);
+            let norm_w = (r.width.max(1) as f64 / union_w).clamp(0.0, 1.0 - norm_x);
+            let norm_h = (r.height.max(1) as f64 / union_h).clamp(0.0, 1.0 - norm_y);
+
+            let px = (norm_x * img_w as f64)
+                .round()
+                .clamp(0.0, (img_w - 1) as f64) as u32;
+            let py = (norm_y * img_h as f64)
+                .round()
+                .clamp(0.0, (img_h - 1) as f64) as u32;
+            let pw = (norm_w * img_w as f64)
+                .round()
+                .clamp(1.0, (img_w - px) as f64) as u32;
+            let ph = (norm_h * img_h as f64)
+                .round()
+                .clamp(1.0, (img_h - py) as f64) as u32;
+
+            MonitorCrop { px, py, pw, ph }
+        })
+        .collect()
 }
 
 mod imp {
@@ -50,6 +102,7 @@ mod imp {
         pub(super) img_size: Cell<(f64, f64)>,
         pub(super) drag: Cell<DragState>,
         pub(super) mouse: Cell<(f64, f64)>,
+        pub(super) pointer_inside: Cell<bool>,
         pub(super) hovering_toolbar: Cell<bool>,
         pub(super) highlight_norm: Cell<Option<(f64, f64, f64, f64)>>,
         pub(super) last_highlight_norm: Cell<Option<(f64, f64, f64, f64)>>,
@@ -66,11 +119,12 @@ mod imp {
                 img_size: Cell::new((1.0, 1.0)),
                 drag: Cell::new(DragState::default()),
                 mouse: Cell::new((0.0, 0.0)),
+                pointer_inside: Cell::new(false),
                 hovering_toolbar: Cell::new(false),
                 highlight_norm: Cell::new(None),
                 last_highlight_norm: Cell::new(None),
                 highlight_alpha: Cell::new(0.0),
-                loupe_alpha: Cell::new(1.0),
+                loupe_alpha: Cell::new(0.0),
                 last_tick_us: Cell::new(None),
                 hud_font: pango::FontDescription::from_string("Sans Bold 10"),
             }
@@ -337,14 +391,14 @@ impl OverlayCanvas {
     }
 }
 
-/// Discovers connected monitors from GDK and normalizes their coordinates against the desktop union.
-fn discover_monitor_slices() -> Vec<MonitorSlice> {
+/// Discovers connected monitors from GDK with logical geometry and tooltips.
+fn discover_monitors() -> Vec<MonitorEntry> {
     let Some(display) = gdk::Display::default() else {
         return Vec::new();
     };
     let model = display.monitors();
     let count = model.n_items();
-    let mut rects = Vec::new();
+    let mut entries = Vec::new();
 
     for idx in 0..count {
         if let Some(mon) = model.item(idx).and_downcast::<gdk::Monitor>() {
@@ -354,536 +408,797 @@ fn discover_monitor_slices() -> Vec<MonitorSlice> {
                 .or_else(|| mon.connector())
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| format!("{} {}", tr("Bildschirm", "Display"), idx + 1));
-            rects.push((idx, geo, desc));
+            entries.push(MonitorEntry {
+                monitor: mon,
+                rect: MonitorRect {
+                    x: geo.x(),
+                    y: geo.y(),
+                    width: geo.width().max(1),
+                    height: geo.height().max(1),
+                },
+                tooltip: format!(
+                    "Monitor {}: {desc} ({}×{}) — {}",
+                    idx + 1,
+                    geo.width(),
+                    geo.height(),
+                    tr("Klick für Sofort-Aufnahme", "Click for instant capture")
+                ),
+            });
         }
     }
-    if rects.is_empty() {
-        return Vec::new();
-    }
-
-    let min_x = rects.iter().map(|(_, g, _)| g.x()).min().unwrap_or(0);
-    let min_y = rects.iter().map(|(_, g, _)| g.y()).min().unwrap_or(0);
-    let max_x = rects
-        .iter()
-        .map(|(_, g, _)| g.x() + g.width())
-        .max()
-        .unwrap_or(1);
-    let max_y = rects
-        .iter()
-        .map(|(_, g, _)| g.y() + g.height())
-        .max()
-        .unwrap_or(1);
-    let union_w = (max_x - min_x).max(1) as f64;
-    let union_h = (max_y - min_y).max(1) as f64;
-
-    rects
-        .into_iter()
-        .map(|(idx, g, desc)| MonitorSlice {
-            tooltip: format!(
-                "Monitor {}: {desc} ({}×{}) — {}",
-                idx + 1,
-                g.width(),
-                g.height(),
-                tr("Klick für Sofort-Aufnahme", "Click for instant capture")
-            ),
-            norm_x: (g.x() - min_x) as f64 / union_w,
-            norm_y: (g.y() - min_y) as f64 / union_h,
-            norm_w: g.width() as f64 / union_w,
-            norm_h: g.height() as f64 / union_h,
-        })
-        .collect()
+    entries
 }
 
-/// Opens the fullscreen interactive selection overlay on top of the frozen screenshot.
-pub fn open_region_overlay(state: AppState, full_img: RgbaImage) {
-    let canvas = OverlayCanvas::new(&full_img);
-    let img_rc = Rc::new(full_img);
-    let completed = Rc::new(Cell::new(false));
+struct MonitorTarget {
+    monitor: Option<gdk::Monitor>,
+    image: Rc<RgbaImage>,
+    tooltip: String,
+}
 
-    let window = gtk4::Window::builder()
-        .application(&state.app)
-        .title(tr(
-            "Bereich auswählen — VeloShot",
-            "Select Region — VeloShot",
-        ))
-        .decorated(false)
-        .fullscreened(true)
-        .build();
-
-    if let Some(cursor) = gdk::Cursor::from_name("crosshair", None) {
-        window.set_cursor(Some(&cursor));
-    }
-
-    let overlay = gtk4::Overlay::new();
-    overlay.set_child(Some(&canvas));
-
-    // --- Floating frosted-glass mini-bar (GPU-composited slide, never in screenshot) ---
-    let dynamic_css = gtk4::CssProvider::new();
-    if let Some(display) = gdk::Display::default() {
-        gtk4::style_context_add_provider_for_display(
-            &display,
-            &dynamic_css,
-            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
-        );
-    }
-    let css_cleanup = dynamic_css.clone();
-    window.connect_close_request(move |_| {
-        if let Some(display) = gdk::Display::default() {
-            gtk4::style_context_remove_provider_for_display(&display, &css_cleanup);
-        }
-        glib::Propagation::Proceed
-    });
-
-    let toolbar = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Horizontal)
-        .spacing(8)
-        .halign(gtk4::Align::Center)
-        .valign(gtk4::Align::Start)
-        .margin_top(28)
-        .css_classes(["capture-toolbar", "pos-bottom", "ghost-hidden"])
-        .build();
-
-    let sel_badge = gtk4::Button::builder()
-        .child(&icons::icon_image("jas-capture-region", 28))
-        .css_classes(["suggested-action"])
-        .tooltip_text(tr(
-            "Bereich auswählen — Ziehen mit 6×-Live-Lupe (Leiste blendet beim Ziehen aus)",
-            "Select region — drag with 6× live loupe (bar hides while dragging)",
-        ))
-        .build();
-    let canvas_focus = canvas.clone();
-    sel_badge.connect_clicked(move |_| {
-        canvas_focus.grab_focus();
-    });
-    toolbar.append(&sel_badge);
-
-    // Monitor buttons (each smoothly highlights its exact monitor on hover!)
-    let monitors = discover_monitor_slices();
+fn build_monitor_targets(full_img: &RgbaImage, monitors: Vec<MonitorEntry>) -> Vec<MonitorTarget> {
     if monitors.is_empty() {
-        let full_btn = gtk4::Button::builder()
-            .child(&icons::icon_image("jas-capture-monitor", 28))
-            .tooltip_text(tr(
+        return Vec::new();
+    }
+    let rects: Vec<MonitorRect> = monitors.iter().map(|m| m.rect).collect();
+    let crops = compute_monitor_crops(&rects, full_img.width(), full_img.height());
+    let mut targets = Vec::with_capacity(monitors.len());
+    for (entry, crop) in monitors.into_iter().zip(crops) {
+        let Ok(cropped) = crop_region(full_img, crop.px, crop.py, crop.pw, crop.ph) else {
+            return Vec::new();
+        };
+        targets.push(MonitorTarget {
+            monitor: Some(entry.monitor),
+            image: Rc::new(cropped),
+            tooltip: entry.tooltip,
+        });
+    }
+    targets
+}
+
+/// Opens 1:1 per-monitor fullscreen interactive selection overlays on top of the frozen screenshot.
+pub fn open_region_overlay(state: AppState, full_img: RgbaImage) {
+    let full_img_rc = Rc::new(full_img);
+    let monitors = discover_monitors();
+    let mut targets = build_monitor_targets(&full_img_rc, monitors);
+    if targets.is_empty() {
+        targets.push(MonitorTarget {
+            monitor: None,
+            image: Rc::clone(&full_img_rc),
+            tooltip: tr(
                 "Gesamten Monitor aufnehmen (Enter)",
                 "Capture entire monitor (Enter)",
+            )
+            .to_string(),
+        });
+    }
+
+    let monitor_imgs: Vec<Rc<RgbaImage>> = targets.iter().map(|t| Rc::clone(&t.image)).collect();
+    let monitor_tooltips: Vec<String> = targets.iter().map(|t| t.tooltip.clone()).collect();
+    let multi_monitor = targets.len() > 1;
+    let custom_delay_secs = state.config.borrow().custom_delay_secs;
+
+    let completed = Rc::new(Cell::new(false));
+    let closing = Rc::new(Cell::new(false));
+    let session_windows: Rc<RefCell<Vec<gtk4::Window>>> = Rc::new(RefCell::new(Vec::new()));
+    let session_canvases: Rc<RefCell<Vec<OverlayCanvas>>> = Rc::new(RefCell::new(Vec::new()));
+    let session_css: Rc<RefCell<Vec<gtk4::CssProvider>>> = Rc::new(RefCell::new(Vec::new()));
+
+    let close_session: Rc<dyn Fn()> = {
+        let closing = Rc::clone(&closing);
+        let wins = Rc::clone(&session_windows);
+        let css_list = Rc::clone(&session_css);
+        Rc::new(move || {
+            if closing.replace(true) {
+                return;
+            }
+            if let Some(display) = gdk::Display::default() {
+                for provider in css_list.borrow().iter() {
+                    gtk4::style_context_remove_provider_for_display(&display, provider);
+                }
+            }
+            for win in wins.borrow().iter() {
+                win.close();
+            }
+        })
+    };
+
+    for (mon_idx, target) in targets.iter().enumerate() {
+        let canvas = OverlayCanvas::new(&target.image);
+        session_canvases.borrow_mut().push(canvas.clone());
+
+        let window = gtk4::Window::builder()
+            .application(&state.app)
+            .title(tr(
+                "Bereich auswählen — VeloShot",
+                "Select Region — VeloShot",
+            ))
+            .decorated(false)
+            .build();
+        session_windows.borrow_mut().push(window.clone());
+
+        if let Some(cursor) = gdk::Cursor::from_name("crosshair", None) {
+            window.set_cursor(Some(&cursor));
+        }
+
+        let overlay = gtk4::Overlay::new();
+        overlay.set_child(Some(&canvas));
+
+        // --- Floating frosted-glass mini-bar (GPU-composited slide, never in screenshot) ---
+        let dynamic_css = gtk4::CssProvider::new();
+        if let Some(display) = gdk::Display::default() {
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &dynamic_css,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+            );
+        }
+        session_css.borrow_mut().push(dynamic_css.clone());
+
+        let close_req = Rc::clone(&close_session);
+        window.connect_close_request(move |_| {
+            close_req();
+            glib::Propagation::Proceed
+        });
+
+        let toolbar_scope_class = format!("capture-toolbar-m{mon_idx}");
+        let toolbar = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(8)
+            .halign(gtk4::Align::Center)
+            .valign(gtk4::Align::Start)
+            .margin_top(28)
+            .css_classes([
+                "capture-toolbar",
+                toolbar_scope_class.as_str(),
+                "pos-bottom",
+                "ghost-hidden",
+            ])
+            .build();
+
+        let sel_badge = gtk4::Button::builder()
+            .child(&icons::icon_image("jas-capture-region", 28))
+            .css_classes(["suggested-action"])
+            .tooltip_text(tr(
+                "Bereich auswählen — Ziehen mit 6×-Live-Lupe (Leiste blendet beim Ziehen aus)",
+                "Select region — drag with 6× live loupe (bar hides while dragging)",
             ))
             .build();
-        let win_full = window.clone();
-        let img_full = Rc::clone(&img_rc);
-        let state_full = state.clone();
-        let done_full = Rc::clone(&completed);
-        full_btn.connect_clicked(move |_| {
-            if !done_full.get() {
-                done_full.set(true);
-                let full = (*img_full).clone();
-                win_full.close();
-                handle_captured_region(state_full.clone(), full);
-            }
+        let canvas_focus = canvas.clone();
+        sel_badge.connect_clicked(move |_| {
+            canvas_focus.grab_focus();
         });
-        toolbar.append(&full_btn);
-    } else {
-        let multi_monitor = monitors.len() > 1;
-        for (idx, mon) in monitors.iter().enumerate() {
-            let btn = if multi_monitor {
-                let b = gtk4::Button::builder().tooltip_text(&mon.tooltip).build();
-                let inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-                inner.append(&icons::icon_image("jas-capture-monitor", 28));
-                inner.append(&gtk4::Label::new(Some(&format!("{}", idx + 1))));
-                b.set_child(Some(&inner));
-                b
-            } else {
-                gtk4::Button::builder()
-                    .child(&icons::icon_image("jas-capture-monitor", 28))
-                    .tooltip_text(&mon.tooltip)
-                    .build()
-            };
+        toolbar.append(&sel_badge);
 
-            let mon_hover = gtk4::EventControllerMotion::new();
-            let canvas_enter = canvas.clone();
-            let norm = (mon.norm_x, mon.norm_y, mon.norm_w, mon.norm_h);
-            mon_hover.connect_enter(move |_, _, _| {
-                let imp = canvas_enter.imp();
-                imp.highlight_norm.set(Some(norm));
-                imp.last_highlight_norm.set(Some(norm));
-                canvas_enter.queue_draw();
-            });
-            let canvas_leave = canvas.clone();
-            mon_hover.connect_leave(move |_| {
-                canvas_leave.imp().highlight_norm.set(None);
-                canvas_leave.queue_draw();
-            });
-            btn.add_controller(mon_hover);
-
-            let win_m = window.clone();
-            let img_m = Rc::clone(&img_rc);
-            let state_m = state.clone();
-            let done_m = Rc::clone(&completed);
-            btn.connect_clicked(move |_| {
-                if done_m.get() {
-                    return;
-                }
-                let iw = img_m.width() as f64;
-                let ih = img_m.height() as f64;
-                let px = (norm.0 * iw).round().max(0.0) as u32;
-                let py = (norm.1 * ih).round().max(0.0) as u32;
-                let pw = (norm.2 * iw).round().max(1.0) as u32;
-                let ph = (norm.3 * ih).round().max(1.0) as u32;
-                if let Ok(cropped) = crop_region(&img_m, px, py, pw, ph) {
-                    done_m.set(true);
-                    win_m.close();
-                    handle_captured_region(state_m.clone(), cropped);
-                }
-            });
-            toolbar.append(&btn);
-        }
-
-        if monitors.len() > 1 {
-            let all_btn = gtk4::Button::builder()
-                .child(&icons::icon_image("jas-capture-all-monitors", 28))
+        // Monitor buttons (hovering highlights the exact physical monitor 1:1)
+        if !multi_monitor && target.monitor.is_none() {
+            let full_btn = gtk4::Button::builder()
+                .child(&icons::icon_image("jas-capture-monitor", 28))
                 .tooltip_text(tr(
-                    "Alle Monitore gemeinsam aufnehmen (Enter)",
-                    "Capture all monitors together (Enter)",
+                    "Gesamten Monitor aufnehmen (Enter)",
+                    "Capture entire monitor (Enter)",
                 ))
                 .build();
-            let all_hover = gtk4::EventControllerMotion::new();
-            let canvas_enter = canvas.clone();
-            all_hover.connect_enter(move |_, _, _| {
-                let imp = canvas_enter.imp();
-                let full = (0.0, 0.0, 1.0, 1.0);
-                imp.highlight_norm.set(Some(full));
-                imp.last_highlight_norm.set(Some(full));
-                canvas_enter.queue_draw();
-            });
-            let canvas_leave = canvas.clone();
-            all_hover.connect_leave(move |_| {
-                canvas_leave.imp().highlight_norm.set(None);
-                canvas_leave.queue_draw();
-            });
-            all_btn.add_controller(all_hover);
-
-            let win_all = window.clone();
-            let img_all = Rc::clone(&img_rc);
-            let state_all = state.clone();
-            let done_all = Rc::clone(&completed);
-            all_btn.connect_clicked(move |_| {
-                if !done_all.get() {
-                    done_all.set(true);
-                    let full = (*img_all).clone();
-                    win_all.close();
-                    handle_captured_region(state_all.clone(), full);
+            let close_full = Rc::clone(&close_session);
+            let img_full = Rc::clone(&target.image);
+            let state_full = state.clone();
+            let done_full = Rc::clone(&completed);
+            full_btn.connect_clicked(move |_| {
+                if !done_full.get() {
+                    done_full.set(true);
+                    let full = (*img_full).clone();
+                    close_full();
+                    handle_captured_region(state_full.clone(), full);
                 }
             });
-            toolbar.append(&all_btn);
+            toolbar.append(&full_btn);
+        } else {
+            for (idx, tooltip) in monitor_tooltips.iter().enumerate() {
+                let btn = if multi_monitor {
+                    let b = gtk4::Button::builder().tooltip_text(tooltip).build();
+                    let inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+                    inner.append(&icons::icon_image("jas-capture-monitor", 28));
+                    inner.append(&gtk4::Label::new(Some(&format!("{}", idx + 1))));
+                    b.set_child(Some(&inner));
+                    b
+                } else {
+                    gtk4::Button::builder()
+                        .child(&icons::icon_image("jas-capture-monitor", 28))
+                        .tooltip_text(tooltip)
+                        .build()
+                };
+
+                let mon_hover = gtk4::EventControllerMotion::new();
+                let canvases_enter = Rc::clone(&session_canvases);
+                mon_hover.connect_enter(move |_, _, _| {
+                    for (c_idx, c) in canvases_enter.borrow().iter().enumerate() {
+                        let imp = c.imp();
+                        if c_idx == idx {
+                            let full = (0.0, 0.0, 1.0, 1.0);
+                            imp.highlight_norm.set(Some(full));
+                            imp.last_highlight_norm.set(Some(full));
+                        } else {
+                            imp.highlight_norm.set(None);
+                        }
+                        c.queue_draw();
+                    }
+                });
+                let canvases_leave = Rc::clone(&session_canvases);
+                mon_hover.connect_leave(move |_| {
+                    for c in canvases_leave.borrow().iter() {
+                        c.imp().highlight_norm.set(None);
+                        c.queue_draw();
+                    }
+                });
+                btn.add_controller(mon_hover);
+
+                let close_m = Rc::clone(&close_session);
+                let img_m = Rc::clone(&monitor_imgs[idx]);
+                let state_m = state.clone();
+                let done_m = Rc::clone(&completed);
+                btn.connect_clicked(move |_| {
+                    if !done_m.get() {
+                        done_m.set(true);
+                        let cap = (*img_m).clone();
+                        close_m();
+                        handle_captured_region(state_m.clone(), cap);
+                    }
+                });
+                toolbar.append(&btn);
+            }
+
+            if multi_monitor {
+                let all_btn = gtk4::Button::builder()
+                    .child(&icons::icon_image("jas-capture-all-monitors", 28))
+                    .tooltip_text(tr(
+                        "Alle Monitore gemeinsam aufnehmen (Umschalt+Enter)",
+                        "Capture all monitors together (Shift+Enter)",
+                    ))
+                    .build();
+                let all_hover = gtk4::EventControllerMotion::new();
+                let canvases_enter = Rc::clone(&session_canvases);
+                all_hover.connect_enter(move |_, _, _| {
+                    let full = (0.0, 0.0, 1.0, 1.0);
+                    for c in canvases_enter.borrow().iter() {
+                        let imp = c.imp();
+                        imp.highlight_norm.set(Some(full));
+                        imp.last_highlight_norm.set(Some(full));
+                        c.queue_draw();
+                    }
+                });
+                let canvases_leave = Rc::clone(&session_canvases);
+                all_hover.connect_leave(move |_| {
+                    for c in canvases_leave.borrow().iter() {
+                        c.imp().highlight_norm.set(None);
+                        c.queue_draw();
+                    }
+                });
+                all_btn.add_controller(all_hover);
+
+                let close_all = Rc::clone(&close_session);
+                let img_all = Rc::clone(&full_img_rc);
+                let state_all = state.clone();
+                let done_all = Rc::clone(&completed);
+                all_btn.connect_clicked(move |_| {
+                    if !done_all.get() {
+                        done_all.set(true);
+                        let full = (*img_all).clone();
+                        close_all();
+                        handle_captured_region(state_all.clone(), full);
+                    }
+                });
+                toolbar.append(&all_btn);
+            }
         }
-    }
 
-    // Window mode via xdg-desktop-portal interactive picker
-    let window_btn = gtk4::Button::builder()
-        .child(&icons::icon_image("jas-capture-window", 28))
-        .tooltip_text(tr(
-            "Einzelnes Fenster über den GNOME-Dialog auswählen",
-            "Choose single window via GNOME dialog",
-        ))
-        .build();
-    let win_w = window.clone();
-    let state_w = state.clone();
-    let done_w = Rc::clone(&completed);
-    window_btn.connect_clicked(move |_| {
-        if !done_w.get() {
-            done_w.set(true);
-            win_w.close();
-            trigger_interactive_capture(state_w.clone());
-        }
-    });
-    toolbar.append(&window_btn);
-
-    toolbar.append(&gtk4::Separator::new(gtk4::Orientation::Vertical));
-
-    // Delayed capture buttons (3s / 5s)
-    for secs in [3_u64, 5_u64] {
-        let timer_btn = gtk4::Button::builder()
-            .tooltip_text(
-                tr(
-                    "In {secs} Sekunden neu aufnehmen (z. B. für geöffnete Menüs)",
-                    "Re-capture in {secs} seconds (e.g. for open menus)",
-                )
-                .replace("{secs}", &secs.to_string()),
-            )
+        // Window mode via xdg-desktop-portal interactive picker
+        let window_btn = gtk4::Button::builder()
+            .child(&icons::icon_image("jas-capture-window", 28))
+            .tooltip_text(tr(
+                "Einzelnes Fenster über den GNOME-Dialog auswählen",
+                "Choose single window via GNOME dialog",
+            ))
             .build();
-        let inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        inner.append(&icons::icon_image("jas-timer", 28));
-        inner.append(&gtk4::Label::new(Some(&format!("{secs}s"))));
-        timer_btn.set_child(Some(&inner));
-        let win_t = window.clone();
-        let state_t = state.clone();
-        let done_t = Rc::clone(&completed);
-        timer_btn.connect_clicked(move |_| {
-            if !done_t.get() {
-                done_t.set(true);
-                win_t.close();
-                trigger_delayed_capture(state_t.clone(), secs);
+        let close_w = Rc::clone(&close_session);
+        let state_w = state.clone();
+        let done_w = Rc::clone(&completed);
+        window_btn.connect_clicked(move |_| {
+            if !done_w.get() {
+                done_w.set(true);
+                close_w();
+                trigger_interactive_capture(state_w.clone());
             }
         });
-        toolbar.append(&timer_btn);
-    }
+        toolbar.append(&window_btn);
 
-    toolbar.append(&gtk4::Separator::new(gtk4::Orientation::Vertical));
+        toolbar.append(&gtk4::Separator::new(gtk4::Orientation::Vertical));
 
-    // GPU-composited slide between bottom and top via CSS transform
-    let at_bottom = Rc::new(Cell::new(true));
-    let flip_btn = gtk4::Button::builder()
-        .child(&icons::icon_image("jas-flip-vertical", 28))
-        .tooltip_text(tr(
-            "Leiste nach oben / unten verschieben",
-            "Move toolbar to top / bottom",
-        ))
-        .build();
-    let toolbar_flip = toolbar.clone();
-    let at_bottom_flip = Rc::clone(&at_bottom);
-    flip_btn.connect_clicked(move |_| {
-        let next_bottom = !at_bottom_flip.get();
-        at_bottom_flip.set(next_bottom);
-        if next_bottom {
-            toolbar_flip.remove_css_class("pos-top");
-            toolbar_flip.add_css_class("pos-bottom");
-        } else {
-            toolbar_flip.remove_css_class("pos-bottom");
-            toolbar_flip.add_css_class("pos-top");
+        // Delayed capture buttons (3s / 5s / 10s + custom delay if distinct)
+        let mut timer_presets = vec![3_u64, 5_u64, 10_u64];
+        if !timer_presets.contains(&custom_delay_secs) {
+            timer_presets.push(custom_delay_secs);
         }
-    });
-    toolbar.append(&flip_btn);
-
-    let cancel_btn = gtk4::Button::builder()
-        .child(&icons::icon_image("window-close-symbolic", 24))
-        .tooltip_text(tr("Abbrechen (Esc)", "Cancel (Esc)"))
-        .css_classes(["flat"])
-        .build();
-    let win_cancel = window.clone();
-    cancel_btn.connect_clicked(move |_| win_cancel.close());
-    toolbar.append(&cancel_btn);
-
-    // Hover awareness on floating toolbar: smoothly fade out crosshair & loupe
-    let tb_motion = gtk4::EventControllerMotion::new();
-    let canvas_tb_enter = canvas.clone();
-    let win_tb_enter = window.clone();
-    tb_motion.connect_enter(move |_, _, _| {
-        canvas_tb_enter.imp().hovering_toolbar.set(true);
-        win_tb_enter.set_cursor(None);
-        canvas_tb_enter.queue_draw();
-    });
-    let canvas_tb_leave = canvas.clone();
-    let win_tb_leave = window.clone();
-    tb_motion.connect_leave(move |_| {
-        canvas_tb_leave.imp().hovering_toolbar.set(false);
-        if let Some(cursor) = gdk::Cursor::from_name("crosshair", None) {
-            win_tb_leave.set_cursor(Some(&cursor));
-        }
-        canvas_tb_leave.queue_draw();
-    });
-    toolbar.add_controller(tb_motion);
-
-    overlay.add_overlay(&toolbar);
-
-    // 60+ FPS tick callback: drives GPU CSS position setup + smooth loupe/highlight fades
-    let entered = Rc::new(Cell::new(false));
-    let toolbar_tick = toolbar.clone();
-    let entered_tick = Rc::clone(&entered);
-    let css_tick = dynamic_css.clone();
-    canvas.add_tick_callback(move |area, clock| {
-        let imp = area.imp();
-        let now = clock.frame_time();
-        let dt = match imp.last_tick_us.get() {
-            Some(prev) => ((now - prev) as f32 / 1_000_000.0).clamp(0.001, 0.05),
-            None => 1.0 / 60.0,
-        };
-        imp.last_tick_us.set(Some(now));
-
-        // First configured frame: install exact GPU translateY for bottom dock & reveal smoothly
-        if !entered_tick.get() && area.height() > 120 && toolbar_tick.height() > 24 {
-            entered_tick.set(true);
-            let delta = (area.height() - toolbar_tick.height() - 56).max(0);
-            css_tick.load_from_string(&format!(
-                ".capture-toolbar.pos-bottom {{ transform: translateY({delta}px); }}\n\
-                 .capture-toolbar.pos-bottom.ghost-hidden {{ opacity: 0.0; transform: translateY({}px) scale(0.96); }}",
-                delta + 18
-            ));
-            toolbar_tick.remove_css_class("ghost-hidden");
-        }
-
-        let mut needs_redraw = false;
-
-        let target_loupe = if imp.hovering_toolbar.get() { 0.0 } else { 1.0 };
-        let cur_loupe = imp.loupe_alpha.get();
-        if (target_loupe - cur_loupe).abs() > 0.005 {
-            let next = cur_loupe + (target_loupe - cur_loupe) * (1.0 - (-15.0 * dt).exp());
-            imp.loupe_alpha.set(if (target_loupe - next).abs() <= 0.005 {
-                target_loupe
-            } else {
-                next
+        for secs in timer_presets {
+            let timer_btn = gtk4::Button::builder()
+                .tooltip_text(
+                    tr(
+                        "In {secs} Sekunden neu aufnehmen (z. B. für geöffnete Menüs)",
+                        "Re-capture in {secs} seconds (e.g. for open menus)",
+                    )
+                    .replace("{secs}", &secs.to_string()),
+                )
+                .build();
+            let inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            inner.append(&icons::icon_image("jas-timer", 28));
+            inner.append(&gtk4::Label::new(Some(&format!("{secs}s"))));
+            timer_btn.set_child(Some(&inner));
+            let close_t = Rc::clone(&close_session);
+            let state_t = state.clone();
+            let done_t = Rc::clone(&completed);
+            timer_btn.connect_clicked(move |_| {
+                if !done_t.get() {
+                    done_t.set(true);
+                    close_t();
+                    trigger_delayed_capture(state_t.clone(), secs, None, None);
+                }
             });
-            needs_redraw = true;
+            toolbar.append(&timer_btn);
         }
 
-        let target_hl = if imp.highlight_norm.get().is_some() {
-            1.0
-        } else {
-            0.0
-        };
-        let cur_hl = imp.highlight_alpha.get();
-        if (target_hl - cur_hl).abs() > 0.005 {
-            let next = cur_hl + (target_hl - cur_hl) * (1.0 - (-14.0 * dt).exp());
-            let final_hl = if (target_hl - next).abs() <= 0.005 {
-                target_hl
+        toolbar.append(&gtk4::Separator::new(gtk4::Orientation::Vertical));
+
+        // GPU-composited slide between bottom and top via CSS transform
+        let at_bottom = Rc::new(Cell::new(true));
+        let flip_btn = gtk4::Button::builder()
+            .child(&icons::icon_image("jas-flip-vertical", 28))
+            .tooltip_text(tr(
+                "Leiste nach oben / unten verschieben",
+                "Move toolbar to top / bottom",
+            ))
+            .build();
+        let toolbar_flip = toolbar.clone();
+        let at_bottom_flip = Rc::clone(&at_bottom);
+        flip_btn.connect_clicked(move |_| {
+            let next_bottom = !at_bottom_flip.get();
+            at_bottom_flip.set(next_bottom);
+            if next_bottom {
+                toolbar_flip.remove_css_class("pos-top");
+                toolbar_flip.add_css_class("pos-bottom");
             } else {
-                next
-            };
-            imp.highlight_alpha.set(final_hl);
-            if final_hl <= 0.005 && imp.highlight_norm.get().is_none() {
-                imp.last_highlight_norm.set(None);
+                toolbar_flip.remove_css_class("pos-bottom");
+                toolbar_flip.add_css_class("pos-top");
             }
-            needs_redraw = true;
-        }
-
-        if needs_redraw {
-            area.queue_draw();
-        }
-        glib::ControlFlow::Continue
-    });
-
-    // Motion tracking for live crosshair and 6x GPU loupe
-    let motion = gtk4::EventControllerMotion::new();
-    let canvas_move = canvas.clone();
-    motion.connect_motion(move |_, x, y| {
-        let imp = canvas_move.imp();
-        imp.mouse.set((x, y));
-        let mut d = imp.drag.get();
-        if d.active {
-            d.cur_x = x;
-            d.cur_y = y;
-            imp.drag.set(d);
-        }
-        canvas_move.queue_draw();
-    });
-    canvas.add_controller(motion);
-
-    // Left-button drag to select region (auto-fades floating toolbar out of the way!)
-    let drag_ctrl = gtk4::GestureDrag::new();
-    drag_ctrl.set_button(1);
-    let canvas_start = canvas.clone();
-    let toolbar_start = toolbar.clone();
-    drag_ctrl.connect_drag_begin(move |_, x, y| {
-        toolbar_start.add_css_class("ghost-hidden");
-        toolbar_start.set_can_target(false);
-        let imp = canvas_start.imp();
-        imp.mouse.set((x, y));
-        imp.drag.set(DragState {
-            active: true,
-            start_x: x,
-            start_y: y,
-            cur_x: x,
-            cur_y: y,
         });
-        canvas_start.queue_draw();
-    });
+        toolbar.append(&flip_btn);
 
-    let canvas_update = canvas.clone();
-    drag_ctrl.connect_drag_update(move |_, offset_x, offset_y| {
-        let imp = canvas_update.imp();
-        let mut d = imp.drag.get();
-        if d.active {
+        let cancel_btn = gtk4::Button::builder()
+            .child(&icons::icon_image("window-close-symbolic", 24))
+            .tooltip_text(tr("Abbrechen (Esc)", "Cancel (Esc)"))
+            .css_classes(["flat"])
+            .build();
+        let close_cancel = Rc::clone(&close_session);
+        let done_cancel = Rc::clone(&completed);
+        cancel_btn.connect_clicked(move |_| {
+            if !done_cancel.get() {
+                done_cancel.set(true);
+                close_cancel();
+            }
+        });
+        toolbar.append(&cancel_btn);
+
+        // Hover awareness on floating toolbar: smoothly fade out crosshair & loupe
+        let tb_motion = gtk4::EventControllerMotion::new();
+        let canvas_tb_enter = canvas.clone();
+        let win_tb_enter = window.clone();
+        tb_motion.connect_enter(move |_, _, _| {
+            canvas_tb_enter.imp().hovering_toolbar.set(true);
+            win_tb_enter.set_cursor(None);
+            canvas_tb_enter.queue_draw();
+        });
+        let canvas_tb_leave = canvas.clone();
+        let win_tb_leave = window.clone();
+        tb_motion.connect_leave(move |_| {
+            canvas_tb_leave.imp().hovering_toolbar.set(false);
+            if let Some(cursor) = gdk::Cursor::from_name("crosshair", None) {
+                win_tb_leave.set_cursor(Some(&cursor));
+            }
+            canvas_tb_leave.queue_draw();
+        });
+        toolbar.add_controller(tb_motion);
+
+        overlay.add_overlay(&toolbar);
+
+        // 60+ FPS tick callback: drives GPU CSS position setup + smooth loupe/highlight fades
+        let entered = Rc::new(Cell::new(false));
+        let toolbar_tick = toolbar.clone();
+        let entered_tick = Rc::clone(&entered);
+        let css_tick = dynamic_css.clone();
+        let scope_tick = toolbar_scope_class.clone();
+        canvas.add_tick_callback(move |area, clock| {
+            let imp = area.imp();
+            let now = clock.frame_time();
+            let dt = match imp.last_tick_us.get() {
+                Some(prev) => ((now - prev) as f32 / 1_000_000.0).clamp(0.001, 0.05),
+                None => 1.0 / 60.0,
+            };
+            imp.last_tick_us.set(Some(now));
+
+            // First configured frame: install exact GPU translateY for bottom dock & reveal smoothly
+            if !entered_tick.get() && area.height() > 120 && toolbar_tick.height() > 24 {
+                entered_tick.set(true);
+                let delta = (area.height() - toolbar_tick.height() - 56).max(0);
+                css_tick.load_from_string(&format!(
+                    ".{scope_tick}.pos-bottom {{ transform: translateY({delta}px); }}\n\
+                     .{scope_tick}.pos-bottom.ghost-hidden {{ opacity: 0.0; transform: translateY({}px) scale(0.96); }}",
+                    delta + 18
+                ));
+                toolbar_tick.remove_css_class("ghost-hidden");
+            }
+
+            let mut needs_redraw = false;
+
+            let target_loupe = if imp.pointer_inside.get() && !imp.hovering_toolbar.get() {
+                1.0
+            } else {
+                0.0
+            };
+            let cur_loupe = imp.loupe_alpha.get();
+            if (target_loupe - cur_loupe).abs() > 0.005 {
+                let next = cur_loupe + (target_loupe - cur_loupe) * (1.0 - (-15.0 * dt).exp());
+                imp.loupe_alpha.set(if (target_loupe - next).abs() <= 0.005 {
+                    target_loupe
+                } else {
+                    next
+                });
+                needs_redraw = true;
+            }
+
+            let target_hl = if imp.highlight_norm.get().is_some() {
+                1.0
+            } else {
+                0.0
+            };
+            let cur_hl = imp.highlight_alpha.get();
+            if (target_hl - cur_hl).abs() > 0.005 {
+                let next = cur_hl + (target_hl - cur_hl) * (1.0 - (-14.0 * dt).exp());
+                let final_hl = if (target_hl - next).abs() <= 0.005 {
+                    target_hl
+                } else {
+                    next
+                };
+                imp.highlight_alpha.set(final_hl);
+                if final_hl <= 0.005 && imp.highlight_norm.get().is_none() {
+                    imp.last_highlight_norm.set(None);
+                }
+                needs_redraw = true;
+            }
+
+            if needs_redraw {
+                area.queue_draw();
+            }
+            glib::ControlFlow::Continue
+        });
+
+        // Motion tracking for live crosshair and 6x GPU loupe
+        let motion = gtk4::EventControllerMotion::new();
+        let canvas_enter = canvas.clone();
+        motion.connect_enter(move |_, x, y| {
+            let imp = canvas_enter.imp();
+            imp.pointer_inside.set(true);
+            imp.mouse.set((x, y));
+            canvas_enter.queue_draw();
+        });
+        let canvas_move = canvas.clone();
+        motion.connect_motion(move |_, x, y| {
+            let imp = canvas_move.imp();
+            imp.pointer_inside.set(true);
+            imp.mouse.set((x, y));
+            let mut d = imp.drag.get();
+            if d.active {
+                d.cur_x = x;
+                d.cur_y = y;
+                imp.drag.set(d);
+            }
+            canvas_move.queue_draw();
+        });
+        let canvas_leave = canvas.clone();
+        motion.connect_leave(move |_| {
+            let imp = canvas_leave.imp();
+            imp.pointer_inside.set(false);
+            canvas_leave.queue_draw();
+        });
+        canvas.add_controller(motion);
+
+        // Left-button drag to select region (auto-fades floating toolbar out of the way!)
+        let drag_ctrl = gtk4::GestureDrag::new();
+        drag_ctrl.set_button(1);
+        let canvas_start = canvas.clone();
+        let toolbar_start = toolbar.clone();
+        drag_ctrl.connect_drag_begin(move |_, x, y| {
+            toolbar_start.add_css_class("ghost-hidden");
+            toolbar_start.set_can_target(false);
+            let imp = canvas_start.imp();
+            imp.pointer_inside.set(true);
+            imp.mouse.set((x, y));
+            imp.drag.set(DragState {
+                active: true,
+                start_x: x,
+                start_y: y,
+                cur_x: x,
+                cur_y: y,
+            });
+            canvas_start.queue_draw();
+        });
+
+        let canvas_update = canvas.clone();
+        drag_ctrl.connect_drag_update(move |_, offset_x, offset_y| {
+            let imp = canvas_update.imp();
+            let mut d = imp.drag.get();
+            if d.active {
+                d.cur_x = d.start_x + offset_x;
+                d.cur_y = d.start_y + offset_y;
+                imp.mouse.set((d.cur_x, d.cur_y));
+                imp.drag.set(d);
+                canvas_update.queue_draw();
+            }
+        });
+
+        let canvas_end = canvas.clone();
+        let img_end = Rc::clone(&target.image);
+        let state_end = state.clone();
+        let close_end = Rc::clone(&close_session);
+        let done_end = Rc::clone(&completed);
+        let toolbar_end = toolbar.clone();
+        drag_ctrl.connect_drag_end(move |_, offset_x, offset_y| {
+            let imp = canvas_end.imp();
+            let mut d = imp.drag.get();
+            if !d.active || done_end.get() {
+                return;
+            }
             d.cur_x = d.start_x + offset_x;
             d.cur_y = d.start_y + offset_y;
-            imp.mouse.set((d.cur_x, d.cur_y));
+            d.active = false;
             imp.drag.set(d);
-            canvas_update.queue_draw();
-        }
-    });
 
-    let canvas_end = canvas.clone();
-    let img_end = Rc::clone(&img_rc);
-    let state_end = state.clone();
-    let win_end = window.clone();
-    let done_end = Rc::clone(&completed);
-    let toolbar_end = toolbar.clone();
-    drag_ctrl.connect_drag_end(move |_, offset_x, offset_y| {
-        let imp = canvas_end.imp();
-        let mut d = imp.drag.get();
-        if !d.active || done_end.get() {
-            return;
-        }
-        d.cur_x = d.start_x + offset_x;
-        d.cur_y = d.start_y + offset_y;
-        d.active = false;
-        imp.drag.set(d);
-
-        let w_logical = canvas_end.width() as f64;
-        let h_logical = canvas_end.height() as f64;
-        if w_logical <= 1.0 || h_logical <= 1.0 {
-            toolbar_end.remove_css_class("ghost-hidden");
-            toolbar_end.set_can_target(true);
-            return;
-        }
-
-        let (rx, ry, rw, rh) = d.normalized_rect();
-        if rw < 4.0 || rh < 4.0 {
-            toolbar_end.remove_css_class("ghost-hidden");
-            toolbar_end.set_can_target(true);
-            canvas_end.queue_draw();
-            return;
-        }
-
-        let scale_x = img_end.width() as f64 / w_logical;
-        let scale_y = img_end.height() as f64 / h_logical;
-
-        let px = (rx * scale_x).round().max(0.0) as u32;
-        let py = (ry * scale_y).round().max(0.0) as u32;
-        let pw = (rw * scale_x).round().max(1.0) as u32;
-        let ph = (rh * scale_y).round().max(1.0) as u32;
-
-        if let Ok(cropped) = crop_region(&img_end, px, py, pw, ph) {
-            done_end.set(true);
-            win_end.close();
-            handle_captured_region(state_end.clone(), cropped);
-        } else {
-            toolbar_end.remove_css_class("ghost-hidden");
-            toolbar_end.set_can_target(true);
-        }
-    });
-    canvas.add_controller(drag_ctrl);
-
-    // Right-click cancels
-    let rclick = gtk4::GestureClick::new();
-    rclick.set_button(3);
-    let win_rclick = window.clone();
-    rclick.connect_released(move |_, _, _, _| {
-        win_rclick.close();
-    });
-    canvas.add_controller(rclick);
-
-    // Keyboard: Esc cancels, Enter captures full screen
-    let key_ctrl = gtk4::EventControllerKey::new();
-    let win_key = window.clone();
-    let img_key = Rc::clone(&img_rc);
-    let state_key = state.clone();
-    let done_key = Rc::clone(&completed);
-    key_ctrl.connect_key_pressed(move |_, key, _, _| match key {
-        gdk::Key::Escape => {
-            win_key.close();
-            glib::Propagation::Stop
-        }
-        gdk::Key::Return | gdk::Key::KP_Enter => {
-            if !done_key.get() {
-                done_key.set(true);
-                let full = (*img_key).clone();
-                win_key.close();
-                handle_captured_region(state_key.clone(), full);
+            let w_logical = canvas_end.width() as f64;
+            let h_logical = canvas_end.height() as f64;
+            if w_logical <= 1.0 || h_logical <= 1.0 {
+                toolbar_end.remove_css_class("ghost-hidden");
+                toolbar_end.set_can_target(true);
+                return;
             }
-            glib::Propagation::Stop
-        }
-        _ => glib::Propagation::Proceed,
-    });
-    window.add_controller(key_ctrl);
 
-    window.set_child(Some(&overlay));
-    window.present();
-    canvas.grab_focus();
+            let (rx, ry, rw, rh) = d.normalized_rect();
+            if rw < 4.0 || rh < 4.0 {
+                toolbar_end.remove_css_class("ghost-hidden");
+                toolbar_end.set_can_target(true);
+                canvas_end.queue_draw();
+                return;
+            }
+
+            let scale_x = img_end.width() as f64 / w_logical;
+            let scale_y = img_end.height() as f64 / h_logical;
+
+            let px = (rx * scale_x).round().max(0.0) as u32;
+            let py = (ry * scale_y).round().max(0.0) as u32;
+            let pw = (rw * scale_x).round().max(1.0) as u32;
+            let ph = (rh * scale_y).round().max(1.0) as u32;
+
+            if let Ok(cropped) = crop_region(&img_end, px, py, pw, ph) {
+                done_end.set(true);
+                close_end();
+                handle_captured_region(state_end.clone(), cropped);
+            } else {
+                toolbar_end.remove_css_class("ghost-hidden");
+                toolbar_end.set_can_target(true);
+            }
+        });
+        canvas.add_controller(drag_ctrl);
+
+        // Right-click cancels
+        let rclick = gtk4::GestureClick::new();
+        rclick.set_button(3);
+        let close_rclick = Rc::clone(&close_session);
+        let done_rclick = Rc::clone(&completed);
+        rclick.connect_released(move |_, _, _, _| {
+            if !done_rclick.get() {
+                done_rclick.set(true);
+                close_rclick();
+            }
+        });
+        canvas.add_controller(rclick);
+
+        // Keyboard: Esc cancels, Enter captures active monitor, Shift+Enter captures all monitors
+        let key_ctrl = gtk4::EventControllerKey::new();
+        let close_key = Rc::clone(&close_session);
+        let mon_img_key = Rc::clone(&target.image);
+        let full_img_key = Rc::clone(&full_img_rc);
+        let state_key = state.clone();
+        let done_key = Rc::clone(&completed);
+        key_ctrl.connect_key_pressed(move |_, key, _, mods| match key {
+            gdk::Key::Escape => {
+                if !done_key.get() {
+                    done_key.set(true);
+                    close_key();
+                }
+                glib::Propagation::Stop
+            }
+            gdk::Key::Return | gdk::Key::KP_Enter => {
+                if !done_key.get() {
+                    done_key.set(true);
+                    let img = if multi_monitor && mods.contains(gdk::ModifierType::SHIFT_MASK) {
+                        (*full_img_key).clone()
+                    } else {
+                        (*mon_img_key).clone()
+                    };
+                    close_key();
+                    handle_captured_region(state_key.clone(), img);
+                }
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        });
+        window.add_controller(key_ctrl);
+
+        window.set_child(Some(&overlay));
+        if let Some(mon) = &target.monitor {
+            window.fullscreen_on_monitor(mon);
+        } else {
+            window.fullscreen();
+        }
+        window.present();
+        if mon_idx == 0 {
+            canvas.grab_focus();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_monitor_crops_handles_single_dual_vertical_and_negative_origins() {
+        // Single 1920x1080 monitor
+        assert_eq!(
+            compute_monitor_crops(
+                &[MonitorRect {
+                    x: 0,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                }],
+                1920,
+                1080,
+            ),
+            vec![MonitorCrop {
+                px: 0,
+                py: 0,
+                pw: 1920,
+                ph: 1080,
+            }]
+        );
+
+        // Dual side-by-side (1920x1080 + 2560x1440)
+        assert_eq!(
+            compute_monitor_crops(
+                &[
+                    MonitorRect {
+                        x: 0,
+                        y: 0,
+                        width: 1920,
+                        height: 1080,
+                    },
+                    MonitorRect {
+                        x: 1920,
+                        y: 0,
+                        width: 2560,
+                        height: 1440,
+                    },
+                ],
+                4480,
+                1440,
+            ),
+            vec![
+                MonitorCrop {
+                    px: 0,
+                    py: 0,
+                    pw: 1920,
+                    ph: 1080,
+                },
+                MonitorCrop {
+                    px: 1920,
+                    py: 0,
+                    pw: 2560,
+                    ph: 1440,
+                },
+            ]
+        );
+
+        // HiDPI 2x scaled portal image for vertical stack
+        assert_eq!(
+            compute_monitor_crops(
+                &[
+                    MonitorRect {
+                        x: 0,
+                        y: 0,
+                        width: 1920,
+                        height: 1080,
+                    },
+                    MonitorRect {
+                        x: 0,
+                        y: 1080,
+                        width: 1920,
+                        height: 1080,
+                    },
+                ],
+                3840,
+                4320,
+            ),
+            vec![
+                MonitorCrop {
+                    px: 0,
+                    py: 0,
+                    pw: 3840,
+                    ph: 2160,
+                },
+                MonitorCrop {
+                    px: 0,
+                    py: 2160,
+                    pw: 3840,
+                    ph: 2160,
+                },
+            ]
+        );
+
+        // Negative origin on left monitor
+        assert_eq!(
+            compute_monitor_crops(
+                &[
+                    MonitorRect {
+                        x: -1920,
+                        y: 200,
+                        width: 1920,
+                        height: 1080,
+                    },
+                    MonitorRect {
+                        x: 0,
+                        y: 0,
+                        width: 2560,
+                        height: 1440,
+                    },
+                ],
+                4480,
+                1440,
+            ),
+            vec![
+                MonitorCrop {
+                    px: 0,
+                    py: 200,
+                    pw: 1920,
+                    ph: 1080,
+                },
+                MonitorCrop {
+                    px: 1920,
+                    py: 0,
+                    pw: 2560,
+                    ph: 1440,
+                },
+            ]
+        );
+
+        assert!(compute_monitor_crops(&[], 1920, 1080).is_empty());
+        assert!(
+            compute_monitor_crops(
+                &[MonitorRect {
+                    x: 0,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                }],
+                0,
+                1080,
+            )
+            .is_empty()
+        );
+    }
 }

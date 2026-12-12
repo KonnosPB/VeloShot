@@ -25,10 +25,13 @@ use gtk4::{gio, glib};
 use libadwaita as adw;
 
 use crate::config::APP_ID;
-use crate::ipc::{IpcCommand, IpcRequest};
+use crate::ipc::{CliAction, IpcCommand, IpcRequest, parse_cli_args};
 use crate::shortcuts::PortalShortcutEvent;
 use crate::tray::TrayCommand;
-use crate::ui::{AppState, carousel, main_window, preferences, trigger_capture_flow};
+use crate::ui::{
+    AppState, cancel_active_countdown, carousel, main_window, preferences, trigger_capture_flow,
+    trigger_delayed_capture,
+};
 
 fn dispatch_command(
     cmd: IpcCommand,
@@ -41,6 +44,17 @@ fn dispatch_command(
     match cmd {
         IpcCommand::Capture => {
             trigger_capture_flow(state, None);
+            false
+        }
+        IpcCommand::CaptureDelayed {
+            delay_secs,
+            fullscreen,
+        } => {
+            trigger_delayed_capture(state, delay_secs, None, fullscreen);
+            false
+        }
+        IpcCommand::CancelCountdown => {
+            cancel_active_countdown(&state);
             false
         }
         IpcCommand::History => {
@@ -95,9 +109,12 @@ BEFEHLE:
     quit          Laufenden Hintergrunddienst sauber beenden
 
 OPTIONEN:
-    --log         Warnungen & GTK-Logs zusätzlich protokollieren (oder VELOSHOT_LOG=1)
-    --help, -h    Diese Hilfe anzeigen
-    --version, -V Versionsnummer anzeigen",
+    --delay, -d <SEK>   Aufnahme um N Sekunden verzögern (0..=300)
+    --fullscreen, -f    Nach Verzögerung direkt Vollbild aufnehmen
+    --region            Nach Verzögerung Bereichsauswahl öffnen
+    --log               Warnungen & GTK-Logs zusätzlich protokollieren (oder VELOSHOT_LOG=1)
+    --help, -h          Diese Hilfe anzeigen
+    --version, -V       Versionsnummer anzeigen",
             "VeloShot v{VERSION}
 Fast Ubuntu Wayland screenshot tool with live loupe, carousel history, and annotation editor.
 
@@ -114,9 +131,12 @@ COMMANDS:
     quit          Quit running background instance cleanly
 
 OPTIONS:
-    --log         Also write GLib/GTK warnings to log file (or VELOSHOT_LOG=1)
-    --help, -h    Show this help message
-    --version, -V Show version information",
+    --delay, -d <SEC>   Delay capture by N seconds (0..=300)
+    --fullscreen, -f    Capture fullscreen directly after delay
+    --region            Open region overlay after delay
+    --log               Also write GLib/GTK warnings to log file (or VELOSHOT_LOG=1)
+    --help, -h          Show this help message
+    --version, -V       Show version information",
         )
         .replace("{VERSION}", VERSION)
     );
@@ -134,66 +154,58 @@ fn main() -> ExitCode {
         env::var("VELOSHOT_LOG").ok().as_deref(),
         Some("1" | "true" | "TRUE" | "yes")
     );
-    let log_enabled = log_env || cli_args.iter().any(|a| a == "--log");
-    let first_cmd = cli_args
-        .iter()
-        .find(|a| a.as_str() != "--log")
-        .map(|s| s.as_str());
-
-    // Handle --help and --version headlessly before initializing GTK/display.
-    match first_cmd {
-        Some("--help" | "-h") => {
+    let log_enabled_cli;
+    let parsed_req = match parse_cli_args(&cli_args) {
+        Ok(CliAction::Help) => {
             print_help();
             return ExitCode::SUCCESS;
         }
-        Some("--version" | "-V") => {
+        Ok(CliAction::Version) => {
             println!("veloshot {VERSION}");
             return ExitCode::SUCCESS;
         }
-        Some("quit") => {
-            if shortcuts::is_running_in_snap() {
-                let sock = ipc::snap_socket_path();
-                let _ = ipc::try_send_request(
-                    &sock,
-                    IpcRequest {
-                        command: IpcCommand::Quit,
-                        enable_log: log_enabled,
-                    },
-                );
-                return ExitCode::SUCCESS;
-            }
-            // Forward `quit` headlessly over GIO D-Bus without initializing GTK4/Libadwaita/GL
-            // or spawning the tray service when no background daemon is running.
-            let app =
-                gio::Application::new(Some(APP_ID), gio::ApplicationFlags::HANDLES_COMMAND_LINE);
-            app.connect_command_line(|_, _| 0);
-            let code = app.run();
-            return ExitCode::from(code.value() as u8);
+        Ok(CliAction::Run(req)) => {
+            log_enabled_cli = req.enable_log;
+            req
         }
-        Some(cmd)
-            if !matches!(
-                cmd,
-                "capture" | "history" | "window" | "settings" | "daemon" | "quit"
-            ) =>
-        {
-            eprintln!("Unbekannter Befehl „{cmd}“. Starte mit --help für Hilfe.");
+        Err(msg) => {
+            eprintln!("{msg}");
             return ExitCode::from(2);
         }
-        _ => {}
+    };
+    let log_enabled = log_env || log_enabled_cli;
+
+    // Handle `quit` headlessly before initializing GTK/display.
+    if parsed_req.command == IpcCommand::Quit {
+        if shortcuts::is_running_in_snap() {
+            let sock = ipc::snap_socket_path();
+            let _ = ipc::try_send_request(
+                &sock,
+                IpcRequest {
+                    command: IpcCommand::Quit,
+                    enable_log: log_enabled,
+                },
+            );
+            return ExitCode::SUCCESS;
+        }
+        // Forward `quit` headlessly over GIO D-Bus without initializing GTK4/Libadwaita/GL
+        // or spawning the tray service when no background daemon is running.
+        let app = gio::Application::new(Some(APP_ID), gio::ApplicationFlags::HANDLES_COMMAND_LINE);
+        app.connect_command_line(|_, _| 0);
+        let code = app.run();
+        return ExitCode::from(code.value() as u8);
     }
 
     let in_snap = shortcuts::is_running_in_snap();
     let snap_sock = if in_snap {
         let sock = ipc::snap_socket_path();
-        if let Some(cmd) = IpcCommand::from_cli(first_cmd)
-            && ipc::try_send_request(
-                &sock,
-                IpcRequest {
-                    command: cmd,
-                    enable_log: log_enabled,
-                },
-            )
-        {
+        if ipc::try_send_request(
+            &sock,
+            IpcRequest {
+                command: parsed_req.command,
+                enable_log: log_enabled,
+            },
+        ) {
             return ExitCode::SUCCESS;
         }
         Some(sock)
@@ -239,8 +251,16 @@ fn main() -> ExitCode {
     let init_cmd = Rc::clone(&initialized);
     let snap_sock_cmd = snap_sock.clone();
     app.connect_command_line(move |app, cmdline| {
-        let args = cmdline.arguments();
-        if args.iter().skip(1).any(|a| a.to_str() == Some("--log")) {
+        let args: Vec<String> = cmdline
+            .arguments()
+            .into_iter()
+            .skip(1)
+            .filter_map(|s| s.into_string().ok())
+            .collect();
+        let parsed = parse_cli_args(&args);
+        if let Ok(CliAction::Run(req)) = &parsed
+            && req.enable_log
+        {
             logging::set_enabled(true);
         }
 
@@ -261,7 +281,8 @@ fn main() -> ExitCode {
             drop(guard);
 
             // Listen to System Tray / Top-Bar indicator commands.
-            let tray_rx = tray::spawn_tray();
+            let (tray_rx, tray_ctrl) = tray::spawn_tray();
+            state.set_tray_controller(tray_ctrl);
             let state_tray = state.clone();
             let app_tray = app.clone();
             let hold_tray = Rc::clone(&hold_cmd);
@@ -270,6 +291,14 @@ fn main() -> ExitCode {
                 while let Ok(cmd) = tray_rx.recv().await {
                     let ipc_cmd = match cmd {
                         TrayCommand::Capture => IpcCommand::Capture,
+                        TrayCommand::CaptureDelayed {
+                            delay_secs,
+                            fullscreen,
+                        } => IpcCommand::CaptureDelayed {
+                            delay_secs,
+                            fullscreen,
+                        },
+                        TrayCommand::CancelCountdown => IpcCommand::CancelCountdown,
                         TrayCommand::History => IpcCommand::History,
                         TrayCommand::MainWindow => IpcCommand::MainWindow,
                         TrayCommand::Settings => IpcCommand::Settings,
@@ -337,16 +366,15 @@ fn main() -> ExitCode {
             }
         }
 
-        let subcommand = args
-            .iter()
-            .skip(1)
-            .filter_map(|s| s.to_str())
-            .find(|&s| s != "--log");
-
-        if let Some(cmd) = IpcCommand::from_cli(subcommand) {
-            dispatch_command(cmd, state, app, &hold_cmd, snap_sock_cmd.as_ref());
-        } else {
-            state.reload_config();
+        match parsed {
+            Ok(CliAction::Run(req)) => {
+                dispatch_command(req.command, state, app, &hold_cmd, snap_sock_cmd.as_ref());
+            }
+            Ok(CliAction::Help | CliAction::Version) => {}
+            Err(err) => {
+                eprintln!("{err}");
+                state.reload_config();
+            }
         }
         0
     });
