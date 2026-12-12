@@ -1946,6 +1946,15 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
             "Captura de sistem pe Print a fost dezactivată",
             "Системний знімок на Print вимкнено",
         ),
+        "Text color for text & speech bubbles" => pick(
+            lang,
+            "Cor do texto para texto e balões de fala",
+            "Kolor tekstu dla napisów i dymków",
+            "Barva textu pro text a bubliny",
+            "Szövegszín szöveghez és szövegbuborékokhoz",
+            "Culoare text pentru text și bule de dialog",
+            "Колір тексту для тексту й виносок",
+        ),
 
         _ => None,
     }

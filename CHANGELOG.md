@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Editor Text Color Picker for Text & Speech Bubbles:** Added customizable text color selection directly inside the inline text/speech-bubble popover (with live canvas preview when editing existing annotations) and as a contextual **Text Color** swatch picker in the editor bottom style bar, while preserving custom text colors across subsequent background fill changes and adapting drop-shadow contrast for dark text on light backgrounds (localized in all 17 languages).
+
 ## [0.2.0] - 2026-12-06
 
 ### Added

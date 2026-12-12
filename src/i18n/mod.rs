@@ -405,6 +405,7 @@ mod tests {
         "Disable system screenshot on Print",
         "Frees the Print key for VeloShot",
         "System screenshot on Print disabled",
+        "Text color for text & speech bubbles",
     ];
 
     #[test]

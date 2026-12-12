@@ -1346,6 +1346,13 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
             "Systemets skjermbilde på Print deaktivert",
             "Järjestelmän Print-kuvakaappaus poistettu käytöstä",
         ),
+        "Text color for text & speech bubbles" => pick(
+            lang,
+            "Textfärg för text och pratbubblor",
+            "Tekstfarve til tekst og talebobler",
+            "Tekstfarge for tekst og snakkebobler",
+            "Tekstin väri tekstille ja puhekuplille",
+        ),
 
         _ => None,
     }

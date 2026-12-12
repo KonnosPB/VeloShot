@@ -34,6 +34,7 @@ struct EditorState {
     tool: AnnotationTool,
     color: Color,
     fill_color: Color,
+    text_color: Option<Color>,
     size_value: f64,
     blur_block_size: u32,
     beautify: BeautifyStyle,
@@ -164,6 +165,15 @@ impl EditorState {
         }
     }
 
+    fn effective_text_color(&self) -> Color {
+        self.text_color.unwrap_or(self.color)
+    }
+
+    fn effective_bubble_text_color(&self) -> Color {
+        self.text_color
+            .unwrap_or_else(|| self.fill_color.contrast_text_color())
+    }
+
     fn canvas_dimensions(&self) -> (i32, i32) {
         let pad = self.beautify.padding() * 2.0;
         let bounds = self.canvas_bounds();
@@ -229,6 +239,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         tool: AnnotationTool::Rectangle,
         color: Color::RED,
         fill_color: Color::TRANSPARENT,
+        text_color: None,
         size_value: 4.0,
         blur_block_size: 14,
         beautify: BeautifyStyle::None,
@@ -535,32 +546,15 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
     }
 
     let swatch_buttons_rc = Rc::new(swatch_buttons);
-    for (idx, (color, btn)) in swatch_buttons_rc.iter().enumerate() {
-        let ed_color = Rc::clone(&ed);
-        let swatches = Rc::clone(&swatch_buttons_rc);
-        let area_color = drawing_area.clone();
-        let c = *color;
-        btn.connect_clicked(move |_| {
-            let mut st = ed_color.borrow_mut();
-            st.color = c;
-            let mut changed = false;
-            if let Some(sel) = st.selected_index
-                && let Some(ann) = st.stack.items.get_mut(sel)
-            {
-                changed = ann.set_color(c);
+
+    fn set_primary_swatch_ui(swatches: &[(Color, gtk4::Button)], active_idx: Option<usize>) {
+        for (s_idx, (_, s_btn)) in swatches.iter().enumerate() {
+            if active_idx == Some(s_idx) {
+                s_btn.add_css_class("active-swatch");
+            } else {
+                s_btn.remove_css_class("active-swatch");
             }
-            drop(st);
-            for (s_idx, (_, s_btn)) in swatches.iter().enumerate() {
-                if s_idx == idx {
-                    s_btn.add_css_class("active-swatch");
-                } else {
-                    s_btn.remove_css_class("active-swatch");
-                }
-            }
-            if changed {
-                area_color.queue_draw();
-            }
-        });
+        }
     }
 
     bottom_bar.append(&gtk4::Separator::new(gtk4::Orientation::Vertical));
@@ -637,17 +631,19 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         chip: &gtk4::Box,
         buttons: &[gtk4::Button],
         prefix: &str,
-        active_idx: usize,
+        active_idx: Option<usize>,
     ) {
         for (i, btn) in buttons.iter().enumerate() {
             chip.remove_css_class(&format!("{prefix}{i}"));
-            if i == active_idx {
+            if active_idx == Some(i) {
                 btn.add_css_class("active-swatch");
             } else {
                 btn.remove_css_class("active-swatch");
             }
         }
-        chip.add_css_class(&format!("{prefix}{active_idx}"));
+        if let Some(idx) = active_idx {
+            chip.add_css_class(&format!("{prefix}{idx}"));
+        }
     }
 
     bottom_bar.append(&gtk4::Separator::new(gtk4::Orientation::Vertical));
@@ -693,35 +689,9 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         let chip = fill_preview_chip.clone();
         let btns = Rc::clone(&fill_buttons_rc);
         move |idx: usize| {
-            update_swatch_picker_ui(&chip, &btns, "fill-swatch-", idx);
+            update_swatch_picker_ui(&chip, &btns, "fill-swatch-", Some(idx));
         }
     });
-    for (idx, btn) in fill_buttons_rc.iter().enumerate() {
-        let ed_bf = Rc::clone(&ed);
-        let area_bf = drawing_area.clone();
-        let set_ui = Rc::clone(&set_fill_ui_index);
-        let pop = fill_popover.clone();
-        btn.connect_clicked(move |_| {
-            let fill = Color::FILL_PRESETS
-                .get(idx)
-                .map(|(_, c)| *c)
-                .unwrap_or(Color::TRANSPARENT);
-            let mut st = ed_bf.borrow_mut();
-            st.fill_color = fill;
-            let mut changed = false;
-            if let Some(sel) = st.selected_index
-                && let Some(ann) = st.stack.items.get_mut(sel)
-            {
-                changed = ann.set_fill(fill);
-            }
-            drop(st);
-            set_ui(idx);
-            pop.popdown();
-            if changed {
-                area_bf.queue_draw();
-            }
-        });
-    }
     let fill_menu_btn = gtk4::MenuButton::builder()
         .child(&fill_btn_content)
         .popover(&fill_popover)
@@ -729,6 +699,60 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         .valign(gtk4::Align::Center)
         .build();
     bottom_bar.append(&fill_menu_btn);
+
+    let text_color_tooltip = tr(
+        "Textfarbe für Text & Sprechblasen",
+        "Text color for text & speech bubbles",
+    );
+    let text_color_preview_chip = gtk4::Box::builder()
+        .css_classes(["swatch-chip", "swatch-0"])
+        .valign(gtk4::Align::Center)
+        .build();
+    let text_color_btn_content = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    text_color_btn_content.append(&icons::icon_image("jas-text", 20));
+    text_color_btn_content.append(&text_color_preview_chip);
+
+    let text_color_popover = gtk4::Popover::new();
+    text_color_popover.set_position(gtk4::PositionType::Top);
+    let text_color_grid = gtk4::Grid::builder()
+        .row_spacing(6)
+        .column_spacing(6)
+        .margin_top(8)
+        .margin_bottom(8)
+        .margin_start(8)
+        .margin_end(8)
+        .build();
+    let mut text_color_buttons: Vec<gtk4::Button> = Vec::new();
+    for idx in 0..Color::PALETTE.len() {
+        let swatch_cls = format!("swatch-{idx}");
+        let btn = gtk4::Button::builder()
+            .tooltip_text(Color::palette_label(idx))
+            .css_classes(if idx == 0 {
+                vec!["color-swatch", &swatch_cls, "active-swatch"]
+            } else {
+                vec!["color-swatch", &swatch_cls]
+            })
+            .build();
+        text_color_grid.attach(&btn, (idx % 3) as i32, (idx / 3) as i32, 1, 1);
+        text_color_buttons.push(btn);
+    }
+    text_color_popover.set_child(Some(&text_color_grid));
+    let text_color_buttons_rc = Rc::new(text_color_buttons);
+    let set_text_color_ui = Rc::new({
+        let chip = text_color_preview_chip.clone();
+        let btns = Rc::clone(&text_color_buttons_rc);
+        move |active_idx: Option<usize>| {
+            update_swatch_picker_ui(&chip, &btns, "swatch-", active_idx);
+        }
+    });
+    let text_color_menu_btn = gtk4::MenuButton::builder()
+        .child(&text_color_btn_content)
+        .popover(&text_color_popover)
+        .tooltip_text(text_color_tooltip)
+        .valign(gtk4::Align::Center)
+        .visible(false)
+        .build();
+    bottom_bar.append(&text_color_menu_btn);
 
     let frame_tooltip = tr(
         "Beautify-Rahmen (Verlauf-Hintergrund, abgerundete Ecken & Schatten)",
@@ -840,10 +864,11 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
     main_box.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
     main_box.append(&bottom_bar);
 
-    // Inline popover for Text / SpeechBubble text input
+    // Inline popover for Text / SpeechBubble text input (includes live text color swatches)
     let popover = gtk4::Popover::new();
     popover.set_parent(&drawing_area);
-    let pop_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let pop_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    let pop_input_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     let pop_entry = gtk4::Entry::builder()
         .placeholder_text(tr("Text eingeben…", "Enter text…"))
         .width_chars(24)
@@ -852,8 +877,29 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         .label("OK")
         .css_classes(["suggested-action"])
         .build();
-    pop_box.append(&pop_entry);
-    pop_box.append(&pop_ok);
+    pop_input_row.append(&pop_entry);
+    pop_input_row.append(&pop_ok);
+    pop_box.append(&pop_input_row);
+
+    let pop_color_row = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(5)
+        .halign(gtk4::Align::Start)
+        .build();
+    pop_color_row.append(&icons::icon_image("jas-text", 16));
+    let mut pop_swatch_buttons: Vec<(Color, gtk4::Button)> = Vec::new();
+    for (idx, (_, color)) in Color::PALETTE.iter().enumerate() {
+        let swatch_cls = format!("swatch-{idx}");
+        let btn = gtk4::Button::builder()
+            .tooltip_text(Color::palette_label(idx))
+            .valign(gtk4::Align::Center)
+            .css_classes(["color-swatch", &swatch_cls])
+            .build();
+        pop_color_row.append(&btn);
+        pop_swatch_buttons.push((*color, btn));
+    }
+    let pop_swatches_rc = Rc::new(pop_swatch_buttons);
+    pop_box.append(&pop_color_row);
     popover.set_child(Some(&pop_box));
 
     #[derive(Clone)]
@@ -863,27 +909,44 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         EditExisting { index: usize },
     }
     let pending_target: Rc<RefCell<Option<PendingTextTarget>>> = Rc::new(RefCell::new(None));
+    let pending_text_color = Rc::new(Cell::new(Color::RED));
+    let edit_color_undo_pushed = Rc::new(Cell::new(false));
 
-    fn popup_text_editor(
-        popover: &gtk4::Popover,
-        entry: &gtk4::Entry,
-        initial_text: &str,
-        wx: f64,
-        wy: f64,
-    ) {
-        entry.set_text(initial_text);
-        if !initial_text.is_empty() {
-            entry.select_region(0, -1);
+    fn set_pop_swatch_ui(swatches: &[(Color, gtk4::Button)], color: Color) {
+        let active_idx = color.palette_index();
+        for (idx, (_, btn)) in swatches.iter().enumerate() {
+            if active_idx == Some(idx) {
+                btn.add_css_class("active-swatch");
+            } else {
+                btn.remove_css_class("active-swatch");
+            }
         }
-        popover.set_pointing_to(Some(&gdk::Rectangle::new(
-            wx.round() as i32,
-            wy.round() as i32,
-            1,
-            1,
-        )));
-        popover.popup();
-        entry.grab_focus();
     }
+
+    let popup_text_editor = Rc::new({
+        let popover = popover.clone();
+        let entry = pop_entry.clone();
+        let pop_swatches = Rc::clone(&pop_swatches_rc);
+        let pending_color_slot = Rc::clone(&pending_text_color);
+        let edit_undo_slot = Rc::clone(&edit_color_undo_pushed);
+        move |initial_text: &str, initial_color: Color, wx: f64, wy: f64| {
+            pending_color_slot.set(initial_color);
+            edit_undo_slot.set(false);
+            set_pop_swatch_ui(&pop_swatches, initial_color);
+            entry.set_text(initial_text);
+            if !initial_text.is_empty() {
+                entry.select_region(0, -1);
+            }
+            popover.set_pointing_to(Some(&gdk::Rectangle::new(
+                wx.round() as i32,
+                wy.round() as i32,
+                1,
+                1,
+            )));
+            popover.popup();
+            entry.grab_focus();
+        }
+    });
 
     let pop_cleanup = popover.clone();
     window.connect_close_request(move |_| {
@@ -932,19 +995,193 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         }
     };
 
-    let sync_blur_visibility = Rc::new({
+    let sync_contextual_controls = Rc::new({
         let ed = Rc::clone(&ed);
         let blur_box = blur_box.clone();
+        let text_color_btn = text_color_menu_btn.clone();
+        let set_text_ui = Rc::clone(&set_text_color_ui);
         move || {
             let st = ed.borrow();
-            let show = st.tool == AnnotationTool::Blur
-                || st
-                    .selected_index
-                    .and_then(|idx| st.stack.items.get(idx))
-                    .is_some_and(|ann| ann.current_blur_block_size().is_some());
-            blur_box.set_visible(show);
+            let selected = st.selected_index.and_then(|idx| st.stack.items.get(idx));
+            let show_blur = st.tool == AnnotationTool::Blur
+                || selected.is_some_and(|ann| ann.current_blur_block_size().is_some());
+            blur_box.set_visible(show_blur);
+
+            let selected_tc = selected.and_then(|ann| ann.current_text_color());
+            let show_tc = matches!(st.tool, AnnotationTool::Text | AnnotationTool::SpeechBubble)
+                || selected_tc.is_some();
+            text_color_btn.set_visible(show_tc);
+            if show_tc {
+                let effective = selected_tc.unwrap_or_else(|| match st.tool {
+                    AnnotationTool::Text => st.effective_text_color(),
+                    _ => st.effective_bubble_text_color(),
+                });
+                set_text_ui(effective.palette_index());
+            }
         }
     });
+
+    // Primary color palette clicks
+    for (idx, (color, btn)) in swatch_buttons_rc.iter().enumerate() {
+        let ed_color = Rc::clone(&ed);
+        let swatches = Rc::clone(&swatch_buttons_rc);
+        let area_color = drawing_area.clone();
+        let sync_ctx = Rc::clone(&sync_contextual_controls);
+        let c = *color;
+        btn.connect_clicked(move |_| {
+            let mut st = ed_color.borrow_mut();
+            st.color = c;
+            let mut changed = false;
+            let mut is_text_ann = false;
+            if let Some(sel) = st.selected_index
+                && let Some(ann) = st.stack.items.get_mut(sel)
+            {
+                changed = ann.set_color(c);
+                is_text_ann = matches!(ann, Annotation::Text { .. });
+            }
+            if st.tool == AnnotationTool::Text || is_text_ann {
+                st.text_color = Some(c);
+            }
+            drop(st);
+            set_primary_swatch_ui(&swatches, Some(idx));
+            sync_ctx();
+            if changed {
+                area_color.queue_draw();
+            }
+        });
+    }
+
+    // Background fill swatch clicks
+    for (idx, btn) in fill_buttons_rc.iter().enumerate() {
+        let ed_bf = Rc::clone(&ed);
+        let area_bf = drawing_area.clone();
+        let set_ui = Rc::clone(&set_fill_ui_index);
+        let pop = fill_popover.clone();
+        let sync_ctx = Rc::clone(&sync_contextual_controls);
+        btn.connect_clicked(move |_| {
+            let fill = Color::FILL_PRESETS
+                .get(idx)
+                .map(|(_, c)| *c)
+                .unwrap_or(Color::TRANSPARENT);
+            let mut st = ed_bf.borrow_mut();
+            st.fill_color = fill;
+            let mut changed = false;
+            if let Some(sel) = st.selected_index
+                && let Some(ann) = st.stack.items.get_mut(sel)
+            {
+                changed = ann.set_fill(fill);
+            }
+            drop(st);
+            set_ui(idx);
+            sync_ctx();
+            pop.popdown();
+            if changed {
+                area_bf.queue_draw();
+            }
+        });
+    }
+
+    // Dedicated Text Color picker clicks
+    for (idx, btn) in text_color_buttons_rc.iter().enumerate() {
+        let ed_tc = Rc::clone(&ed);
+        let area_tc = drawing_area.clone();
+        let swatches = Rc::clone(&swatch_buttons_rc);
+        let pop = text_color_popover.clone();
+        let sync_hist = sync_history_btns.clone();
+        let sync_ctx = Rc::clone(&sync_contextual_controls);
+        let c = Color::PALETTE[idx].1;
+        btn.connect_clicked(move |_| {
+            let mut st = ed_tc.borrow_mut();
+            st.text_color = Some(c);
+            let mut sync_primary = st.tool == AnnotationTool::Text;
+            let mut changed = false;
+            if let Some(sel) = st.selected_index {
+                let needs_undo = st
+                    .stack
+                    .items
+                    .get(sel)
+                    .is_some_and(|ann| ann.current_text_color().is_some_and(|cur| cur != c));
+                if needs_undo {
+                    st.push_undo_snapshot();
+                }
+                if let Some(ann) = st.stack.items.get_mut(sel) {
+                    changed = ann.set_text_color(c);
+                    if matches!(ann, Annotation::Text { .. }) {
+                        sync_primary = true;
+                    }
+                }
+            }
+            if sync_primary {
+                st.color = c;
+            }
+            drop(st);
+            if sync_primary {
+                set_primary_swatch_ui(&swatches, Some(idx));
+            }
+            sync_ctx();
+            sync_hist();
+            pop.popdown();
+            if changed {
+                area_tc.queue_draw();
+            }
+        });
+    }
+
+    // Inline text-popover text color swatch clicks
+    for (idx, (color, btn)) in pop_swatches_rc.iter().enumerate() {
+        let ed_ptc = Rc::clone(&ed);
+        let pending_target_ptc = Rc::clone(&pending_target);
+        let pending_color_ptc = Rc::clone(&pending_text_color);
+        let edit_undo_ptc = Rc::clone(&edit_color_undo_pushed);
+        let pop_swatches_ptc = Rc::clone(&pop_swatches_rc);
+        let primary_swatches_ptc = Rc::clone(&swatch_buttons_rc);
+        let area_ptc = drawing_area.clone();
+        let entry_ptc = pop_entry.clone();
+        let sync_hist_ptc = sync_history_btns.clone();
+        let sync_ctx_ptc = Rc::clone(&sync_contextual_controls);
+        let c = *color;
+        btn.connect_clicked(move |_| {
+            pending_color_ptc.set(c);
+            set_pop_swatch_ui(&pop_swatches_ptc, c);
+            let target = pending_target_ptc.borrow().clone();
+            let mut st = ed_ptc.borrow_mut();
+            st.text_color = Some(c);
+            let mut sync_primary = matches!(target, Some(PendingTextTarget::Text { .. }));
+            let mut changed = false;
+            if let Some(PendingTextTarget::EditExisting { index }) = target
+                && index < st.stack.items.len()
+            {
+                let needs_undo =
+                    !edit_undo_ptc.get()
+                        && st.stack.items.get(index).is_some_and(|ann| {
+                            ann.current_text_color().is_some_and(|cur| cur != c)
+                        });
+                if needs_undo {
+                    st.push_undo_snapshot();
+                    edit_undo_ptc.set(true);
+                }
+                if let Some(ann) = st.stack.items.get_mut(index) {
+                    changed = ann.set_text_color(c);
+                    if matches!(ann, Annotation::Text { .. }) {
+                        sync_primary = true;
+                    }
+                }
+            }
+            if sync_primary {
+                st.color = c;
+            }
+            drop(st);
+            if sync_primary {
+                set_primary_swatch_ui(&primary_swatches_ptc, Some(idx));
+            }
+            sync_ctx_ptc();
+            sync_hist_ptc();
+            if changed {
+                area_ptc.queue_draw();
+            }
+            entry_ptc.grab_focus();
+        });
+    }
 
     // Beautify frame swatch clicks
     for (idx, btn) in frame_buttons_rc.iter().enumerate() {
@@ -955,7 +1192,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         let pop = frame_popover.clone();
         btn.connect_clicked(move |_| {
             ed.borrow_mut().beautify = BeautifyStyle::from_index(idx as u32);
-            update_swatch_picker_ui(&chip, &btns, "frame-swatch-", idx);
+            update_swatch_picker_ui(&chip, &btns, "frame-swatch-", Some(idx));
             pop.popdown();
             sync_canvas_size();
         });
@@ -1083,7 +1320,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         let ed = Rc::clone(&ed);
         let size_spin = size_spin.clone();
         let area = drawing_area.clone();
-        let sync_blur = Rc::clone(&sync_blur_visibility);
+        let sync_ctx = Rc::clone(&sync_contextual_controls);
         btn.connect_toggled(move |b| {
             if b.is_active() {
                 let mut st = ed.borrow_mut();
@@ -1095,7 +1332,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                 if let Some(sz) = default_size {
                     size_spin.set_value(sz);
                 }
-                sync_blur();
+                sync_ctx();
                 area.queue_draw();
             }
         });
@@ -1117,14 +1354,19 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
     let commit_text_entry = Rc::new({
         let ed = Rc::clone(&ed);
         let pending_target = Rc::clone(&pending_target);
+        let pending_text_color = Rc::clone(&pending_text_color);
+        let edit_color_undo_pushed = Rc::clone(&edit_color_undo_pushed);
         let pop_entry = pop_entry.clone();
         let popover = popover.clone();
         let sync_history_btns = sync_history_btns.clone();
         let sync_canvas_size = sync_canvas_size.clone();
+        let sync_ctx = Rc::clone(&sync_contextual_controls);
         move || {
             let text = pop_entry.text().trim().to_string();
+            let chosen_color = pending_text_color.get();
             popover.popdown();
             let target = pending_target.borrow_mut().take();
+            let already_pushed_undo = edit_color_undo_pushed.replace(false);
             if text.is_empty() {
                 return;
             }
@@ -1132,39 +1374,51 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                 let mut st = ed.borrow_mut();
                 match target {
                     PendingTextTarget::EditExisting { index } => {
-                        let unchanged = st.stack.items.get(index).and_then(|a| a.current_text())
-                            == Some(text.as_str());
-                        if !unchanged && index < st.stack.items.len() {
-                            st.push_undo_snapshot();
+                        let text_changed = st.stack.items.get(index).and_then(|a| a.current_text())
+                            != Some(text.as_str());
+                        let color_changed = st
+                            .stack
+                            .items
+                            .get(index)
+                            .and_then(|a| a.current_text_color())
+                            != Some(chosen_color);
+                        if (text_changed || color_changed) && index < st.stack.items.len() {
+                            if !already_pushed_undo {
+                                st.push_undo_snapshot();
+                            }
                             if let Some(ann) = st.stack.items.get_mut(index) {
                                 ann.set_text(text);
+                                ann.set_text_color(chosen_color);
                             }
                             drop(st);
                             sync_history_btns();
+                            sync_ctx();
                             sync_canvas_size();
                         }
                     }
                     PendingTextTarget::Text { x, y } => {
-                        let color = st.color;
                         let fill_color = st.fill_color;
                         let font_size = st.size_value.max(12.0);
+                        st.text_color = Some(chosen_color);
                         st.push_undo_snapshot();
                         st.stack.items.push(Annotation::Text {
                             x,
                             y,
                             text,
-                            color,
+                            color: chosen_color,
                             fill: fill_color,
                             font_size,
                         });
                         drop(st);
                         sync_history_btns();
+                        sync_ctx();
                         sync_canvas_size();
                     }
                     PendingTextTarget::Bubble { x, y, w, h } => {
                         let color = st.color;
                         let fill_color = st.fill_color;
                         let font_size = st.size_value.max(12.0);
+                        st.text_color = Some(chosen_color);
                         st.push_undo_snapshot();
                         st.stack.items.push(Annotation::SpeechBubble {
                             x,
@@ -1176,11 +1430,12 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                             text,
                             fill: fill_color,
                             border: color,
-                            text_color: fill_color.contrast_text_color(),
+                            text_color: chosen_color,
                             font_size,
                         });
                         drop(st);
                         sync_history_btns();
+                        sync_ctx();
                         sync_canvas_size();
                     }
                 }
@@ -1204,15 +1459,15 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
     {
         let ed = Rc::clone(&ed);
         let pending_target = Rc::clone(&pending_target);
-        let pop_entry = pop_entry.clone();
-        let popover = popover.clone();
+        let open_text_pop = Rc::clone(&popup_text_editor);
+        let primary_swatches_begin = Rc::clone(&swatch_buttons_rc);
         let area = drawing_area.clone();
         let sync_history_btns = sync_history_btns.clone();
         let sync_ctrl_begin = Rc::clone(&syncing_controls);
         let size_spin_begin = size_spin.clone();
         let blur_spin_begin = blur_spin.clone();
         let set_fill_ui_begin = Rc::clone(&set_fill_ui_index);
-        let sync_blur_begin = Rc::clone(&sync_blur_visibility);
+        let sync_ctx_begin = Rc::clone(&sync_contextual_controls);
         let scrolled_begin = scrolled.clone();
         let sync_canvas_begin = sync_canvas_size.clone();
         drag.connect_drag_begin(move |_, wx, wy| {
@@ -1249,6 +1504,9 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                     st.selected_index = hit;
                     st.drag_start = hit.map(|_| (ix, iy));
                     st.move_last_pos = hit.map(|_| (ix, iy));
+                    let sel_color = hit
+                        .and_then(|idx| st.stack.items.get(idx))
+                        .and_then(|ann| ann.current_color());
                     let sel_size = hit
                         .and_then(|idx| st.stack.items.get(idx))
                         .and_then(|ann| ann.current_size());
@@ -1259,6 +1517,9 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                         .and_then(|idx| st.stack.items.get(idx))
                         .and_then(|ann| ann.current_fill());
                     drop(st);
+                    if let Some(c) = sel_color {
+                        set_primary_swatch_ui(&primary_swatches_begin, c.palette_index());
+                    }
                     if sel_size.is_some() || sel_blur.is_some() || sel_fill.is_some() {
                         sync_ctrl_begin.set(true);
                         if let Some(sz) = sel_size {
@@ -1272,23 +1533,16 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                         }
                         sync_ctrl_begin.set(false);
                     }
-                    sync_blur_begin();
+                    sync_ctx_begin();
                     area.queue_draw();
                 }
                 AnnotationTool::Text => {
                     // Release RefCell borrow BEFORE popover.popup(), which synchronously
                     // cancels GestureDrag and fires drag_end!
+                    let initial_color = st.effective_text_color();
                     drop(st);
                     *pending_target.borrow_mut() = Some(PendingTextTarget::Text { x: ix, y: iy });
-                    pop_entry.set_text("");
-                    popover.set_pointing_to(Some(&gdk::Rectangle::new(
-                        wx.round() as i32,
-                        wy.round() as i32,
-                        1,
-                        1,
-                    )));
-                    popover.popup();
-                    pop_entry.grab_focus();
+                    open_text_pop("", initial_color, wx, wy);
                 }
                 AnnotationTool::StepBadge => {
                     let num = st.stack.next_step_number();
@@ -1456,7 +1710,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                     text: "…".to_string(),
                     fill,
                     border: color,
-                    text_color: fill.contrast_text_color(),
+                    text_color: st.effective_bubble_text_color(),
                     font_size: size.max(12.0),
                 }),
                 AnnotationTool::Blur => Some(Annotation::Blur {
@@ -1493,11 +1747,10 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         let area = drawing_area.clone();
         let sync_history_btns = sync_history_btns.clone();
         let sync_canvas_size = sync_canvas_size.clone();
-        let sync_blur_end = Rc::clone(&sync_blur_visibility);
+        let sync_ctx_end = Rc::clone(&sync_contextual_controls);
         let scrolled_end = scrolled.clone();
         let pending_target = Rc::clone(&pending_target);
-        let pop_entry = pop_entry.clone();
-        let popover = popover.clone();
+        let open_text_pop_end = Rc::clone(&popup_text_editor);
         let toast_overlay = toast_overlay.clone();
 
         drag.connect_drag_end(move |_, wox, woy| {
@@ -1632,7 +1885,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                         st.rebuild_blurred_surface();
                         drop(st);
                         sync_history_btns();
-                        sync_blur_end();
+                        sync_ctx_end();
                         sync_canvas_size();
                         toast_overlay
                             .add_toast(plain_toast(tr("Bild zugeschnitten", "Image cropped")));
@@ -1643,6 +1896,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                     let bw = if nw < 24.0 { 170.0 } else { nw.max(90.0) };
                     let bh = if nh < 20.0 { 72.0 } else { nh.max(48.0) };
                     let (px, py) = st.image_to_widget(nx + bw * 0.5, ny + bh * 0.5);
+                    let initial_color = st.effective_bubble_text_color();
                     *pending_target.borrow_mut() = Some(PendingTextTarget::Bubble {
                         x: nx,
                         y: ny,
@@ -1650,15 +1904,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                         h: bh,
                     });
                     drop(st);
-                    pop_entry.set_text("");
-                    popover.set_pointing_to(Some(&gdk::Rectangle::new(
-                        px.round() as i32,
-                        py.round() as i32,
-                        1,
-                        1,
-                    )));
-                    popover.popup();
-                    pop_entry.grab_focus();
+                    open_text_pop_end("", initial_color, px, py);
                     area.queue_draw();
                     return;
                 }
@@ -1677,15 +1923,15 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
     }
     drawing_area.add_controller(drag);
 
-    // Double-click any Text or SpeechBubble annotation to edit its text inline
+    // Double-click any Text or SpeechBubble annotation to edit its text & color inline
     let dbl_click = gtk4::GestureClick::new();
     dbl_click.set_button(1);
     {
         let ed = Rc::clone(&ed);
         let pending_target = Rc::clone(&pending_target);
+        let open_text_pop_dbl = Rc::clone(&popup_text_editor);
         let area = drawing_area.clone();
-        let pop_entry = pop_entry.clone();
-        let popover = popover.clone();
+        let sync_ctx_dbl = Rc::clone(&sync_contextual_controls);
         dbl_click.connect_pressed(move |_, n_press, wx, wy| {
             if n_press != 2 {
                 return;
@@ -1697,15 +1943,13 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
             let Some(idx) = st.stack.hit_test_topmost(ix, iy) else {
                 return;
             };
-            let Some(existing) = st
-                .stack
-                .items
-                .get(idx)
-                .and_then(|ann| ann.current_text())
-                .map(str::to_string)
-            else {
+            let Some(ann) = st.stack.items.get(idx) else {
                 return;
             };
+            let Some(existing) = ann.current_text().map(str::to_string) else {
+                return;
+            };
+            let existing_color = ann.current_text_color().unwrap_or(st.color);
             st.selected_index = Some(idx);
             st.drag_start = None;
             st.move_last_pos = None;
@@ -1715,7 +1959,8 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
             // Release RefCell borrow before popover.popup(), which cancels GestureDrag!
             drop(st);
             *pending_target.borrow_mut() = Some(PendingTextTarget::EditExisting { index: idx });
-            popup_text_editor(&popover, &pop_entry, &existing, wx, wy);
+            sync_ctx_dbl();
+            open_text_pop_dbl(&existing, existing_color, wx, wy);
             area.queue_draw();
         });
     }
@@ -1726,12 +1971,12 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         let ed = Rc::clone(&ed);
         let sync_history_btns = sync_history_btns.clone();
         let sync_canvas_size = sync_canvas_size.clone();
-        let sync_blur = Rc::clone(&sync_blur_visibility);
+        let sync_ctx = Rc::clone(&sync_contextual_controls);
         move || {
             let changed = ed.borrow_mut().undo();
             if changed {
                 sync_history_btns();
-                sync_blur();
+                sync_ctx();
                 sync_canvas_size();
             }
         }
@@ -1741,12 +1986,12 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         let ed = Rc::clone(&ed);
         let sync_history_btns = sync_history_btns.clone();
         let sync_canvas_size = sync_canvas_size.clone();
-        let sync_blur = Rc::clone(&sync_blur_visibility);
+        let sync_ctx = Rc::clone(&sync_contextual_controls);
         move || {
             let changed = ed.borrow_mut().redo();
             if changed {
                 sync_history_btns();
-                sync_blur();
+                sync_ctx();
                 sync_canvas_size();
             }
         }
@@ -1892,7 +2137,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         let ed = Rc::clone(&ed);
         let sync_canvas_size = sync_canvas_size.clone();
         let sync_history_btns = sync_history_btns.clone();
-        let sync_blur = Rc::clone(&sync_blur_visibility);
+        let sync_ctx = Rc::clone(&sync_contextual_controls);
         let toast_overlay = toast_overlay.clone();
         rotate_btn.connect_clicked(move |_| {
             let mut st = ed.borrow_mut();
@@ -1906,7 +2151,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
             st.rebuild_blurred_surface();
             drop(st);
             sync_history_btns();
-            sync_blur();
+            sync_ctx();
             sync_canvas_size();
             toast_overlay.add_toast(plain_toast(tr("Um 90° gedreht", "Rotated 90°")));
         });
@@ -1915,7 +2160,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         let ed = Rc::clone(&ed);
         let sync_canvas_size = sync_canvas_size.clone();
         let sync_history_btns = sync_history_btns.clone();
-        let sync_blur = Rc::clone(&sync_blur_visibility);
+        let sync_ctx = Rc::clone(&sync_contextual_controls);
         let toast_overlay = toast_overlay.clone();
         flip_btn.connect_clicked(move |_| {
             let mut st = ed.borrow_mut();
@@ -1929,7 +2174,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
             st.rebuild_blurred_surface();
             drop(st);
             sync_history_btns();
-            sync_blur();
+            sync_ctx();
             sync_canvas_size();
             toast_overlay.add_toast(plain_toast(tr(
                 "Horizontal gespiegelt",
@@ -1996,7 +2241,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
     let ed_key = Rc::clone(&ed);
     let pop_key = popover.clone();
     let sync_hist_key = sync_history_btns.clone();
-    let sync_blur_key = Rc::clone(&sync_blur_visibility);
+    let sync_ctx_key = Rc::clone(&sync_contextual_controls);
     let sync_canvas_key = sync_canvas_size.clone();
     let state_key = state.clone();
 
@@ -2021,7 +2266,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
                     st.rebuild_blurred_surface();
                     drop(st);
                     sync_hist_key();
-                    sync_blur_key();
+                    sync_ctx_key();
                     sync_canvas_key();
                     return glib::Propagation::Stop;
                 }
