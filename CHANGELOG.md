@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Smooth Carousel Preview Transitions:** Replaced the instant `gtk4::Picture` swap in the large carousel preview with a 60+ FPS GPU-composited `PreviewCanvas` (`gtk4::Snapshot` + `ScalingFilter::Trilinear`) featuring a 220 ms cubic-eased crossfade and subtle directional glide/scale transition when browsing between screenshots.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added

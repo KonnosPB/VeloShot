@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gtk4::{cairo, gdk, glib, graphene, prelude::*};
+use gtk4::{cairo, gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
 use libadwaita as adw;
 use libadwaita::prelude::AnimationExt;
 
@@ -142,13 +142,8 @@ pub fn open_carousel(state: AppState) {
         .css_classes(["carousel-preview-card"])
         .build();
 
-    let preview_picture = gtk4::Picture::builder()
-        .content_fit(gtk4::ContentFit::Contain)
-        .can_shrink(true)
-        .hexpand(true)
-        .vexpand(true)
-        .build();
-    preview_card.append(&preview_picture);
+    let preview_canvas = PreviewCanvas::new(position.is_vertical());
+    preview_card.append(&preview_canvas);
     preview_stage.append(&preview_card);
 
     let enter_class = match position {
@@ -345,13 +340,15 @@ pub fn open_carousel(state: AppState) {
     toast_overlay.set_child(Some(&backdrop));
 
     // Helper to refresh counter label, prominent date, full preview, and button sensitivity
+    let last_preview_index = Rc::new(Cell::new(None::<usize>));
     let update_ui_meta = {
         let cstate = Rc::clone(&cstate);
         let store = state.store.clone();
         let counter_lbl = counter_lbl.clone();
         let date_lbl = date_lbl.clone();
         let preview_card = preview_card.clone();
-        let preview_picture = preview_picture.clone();
+        let preview_canvas = preview_canvas.clone();
+        let last_preview_index = Rc::clone(&last_preview_index);
         let copy_btn = copy_btn.clone();
         let edit_btn = edit_btn.clone();
         let save_btn = save_btn.clone();
@@ -367,7 +364,9 @@ pub fn open_carousel(state: AppState) {
                 counter_lbl.set_text(&summary);
                 date_lbl.set_text(&time_str);
                 let tex = st.get_or_load_preview(&store, &item);
-                preview_picture.set_paintable(tex.as_ref());
+                let dir = transition_direction(last_preview_index.get(), sel);
+                preview_canvas.set_preview(&item.id, tex, dir);
+                last_preview_index.set(Some(sel));
                 preview_card.set_visible(true);
             } else {
                 date_lbl.set_text(tr("Verlauf", "History"));
@@ -375,7 +374,8 @@ pub fn open_carousel(state: AppState) {
                     "Keine Screenshots vorhanden",
                     "No screenshots in history",
                 ));
-                preview_picture.set_paintable(None::<&gdk::Paintable>);
+                preview_canvas.clear();
+                last_preview_index.set(None);
                 preview_card.set_visible(false);
             }
             drop(st);
@@ -916,7 +916,7 @@ pub fn open_carousel(state: AppState) {
             do_edit_preview();
         }
     });
-    preview_picture.add_controller(click_preview);
+    preview_canvas.add_controller(click_preview);
 
     // Click outside dock & preview card closes carousel
     let click_outside = gtk4::GestureClick::new();
@@ -1109,9 +1109,255 @@ fn compute_flip_deltas(
     )
 }
 
+fn ease_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+fn compute_contain_rect(
+    bounds_w: f32,
+    bounds_h: f32,
+    tex_w: f32,
+    tex_h: f32,
+) -> (f32, f32, f32, f32) {
+    if bounds_w <= 0.0 || bounds_h <= 0.0 || tex_w <= 0.0 || tex_h <= 0.0 {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    let fit = (bounds_w / tex_w).min(bounds_h / tex_h);
+    let dw = tex_w * fit;
+    let dh = tex_h * fit;
+    let dx = (bounds_w - dw) * 0.5;
+    let dy = (bounds_h - dh) * 0.5;
+    (dx, dy, dw, dh)
+}
+
+fn transition_direction(prev_index: Option<usize>, next_index: usize) -> f32 {
+    match prev_index {
+        Some(prev) if next_index > prev => 1.0,
+        Some(prev) if next_index < prev => -1.0,
+        _ => 0.0,
+    }
+}
+
+mod preview_imp {
+    use super::*;
+
+    pub struct PreviewCanvas {
+        pub(super) current_tex: RefCell<Option<gdk::Texture>>,
+        pub(super) previous_tex: RefCell<Option<gdk::Texture>>,
+        pub(super) current_id: RefCell<Option<String>>,
+        pub(super) progress: Cell<f32>,
+        pub(super) direction: Cell<f32>,
+        pub(super) vertical: Cell<bool>,
+        pub(super) last_tick_us: Cell<Option<i64>>,
+    }
+
+    impl Default for PreviewCanvas {
+        fn default() -> Self {
+            Self {
+                current_tex: RefCell::new(None),
+                previous_tex: RefCell::new(None),
+                current_id: RefCell::new(None),
+                progress: Cell::new(1.0),
+                direction: Cell::new(0.0),
+                vertical: Cell::new(false),
+                last_tick_us: Cell::new(None),
+            }
+        }
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for PreviewCanvas {
+        const NAME: &'static str = "VeloShotCarouselPreviewCanvas";
+        type Type = super::PreviewCanvas;
+        type ParentType = gtk4::Widget;
+    }
+
+    impl ObjectImpl for PreviewCanvas {}
+
+    impl WidgetImpl for PreviewCanvas {
+        fn snapshot(&self, snapshot: &gtk4::Snapshot) {
+            let widget = self.obj();
+            let w = widget.width() as f32;
+            let h = widget.height() as f32;
+            if w <= 1.0 || h <= 1.0 {
+                return;
+            }
+
+            snapshot.push_clip(&graphene::Rect::new(0.0, 0.0, w, h));
+
+            let e = ease_out_cubic(self.progress.get());
+            let dir = self.direction.get();
+            let glide_px = 26.0_f32;
+            let vert = self.vertical.get();
+
+            #[allow(clippy::too_many_arguments)]
+            fn draw_tex(
+                snapshot: &gtk4::Snapshot,
+                tex: &gdk::Texture,
+                w: f32,
+                h: f32,
+                alpha: f32,
+                shift: f32,
+                scale: f32,
+                vertical: bool,
+            ) {
+                if alpha <= 0.005 {
+                    return;
+                }
+                let (rx, ry, rw, rh) =
+                    compute_contain_rect(w, h, tex.width() as f32, tex.height() as f32);
+                if rw <= 0.0 || rh <= 0.0 {
+                    return;
+                }
+                let (dx, dy) = if vertical { (0.0, shift) } else { (shift, 0.0) };
+                snapshot.save();
+                snapshot.push_opacity(alpha as f64);
+                snapshot.translate(&graphene::Point::new(w * 0.5 + dx, h * 0.5 + dy));
+                snapshot.scale(scale, scale);
+                snapshot.translate(&graphene::Point::new(-w * 0.5, -h * 0.5));
+                snapshot.append_scaled_texture(
+                    tex,
+                    gsk::ScalingFilter::Trilinear,
+                    &graphene::Rect::new(rx, ry, rw, rh),
+                );
+                snapshot.pop();
+                snapshot.restore();
+            }
+
+            if e < 0.999
+                && let Some(prev) = self.previous_tex.borrow().as_ref()
+            {
+                draw_tex(
+                    snapshot,
+                    prev,
+                    w,
+                    h,
+                    1.0 - e,
+                    -dir * glide_px * e,
+                    1.0 - 0.025 * e,
+                    vert,
+                );
+            }
+            if let Some(curr) = self.current_tex.borrow().as_ref() {
+                let (alpha, shift, scale) = if e >= 0.999 {
+                    (1.0, 0.0, 1.0)
+                } else {
+                    (e, dir * glide_px * (1.0 - e), 0.985 + 0.015 * e)
+                };
+                draw_tex(snapshot, curr, w, h, alpha, shift, scale, vert);
+            }
+
+            snapshot.pop();
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct PreviewCanvas(ObjectSubclass<preview_imp::PreviewCanvas>)
+        @extends gtk4::Widget,
+        @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
+}
+
+impl PreviewCanvas {
+    fn new(vertical: bool) -> Self {
+        let obj: Self = glib::Object::new();
+        obj.imp().vertical.set(vertical);
+        obj.set_hexpand(true);
+        obj.set_vexpand(true);
+        obj.add_tick_callback(|widget, clock| {
+            let imp = widget.imp();
+            let progress = imp.progress.get();
+            if progress < 1.0 {
+                let now = clock.frame_time();
+                let dt = match imp.last_tick_us.get() {
+                    Some(prev) => ((now - prev) as f32 / 1_000_000.0).clamp(0.001, 0.05),
+                    None => 1.0 / 60.0,
+                };
+                imp.last_tick_us.set(Some(now));
+                let next = (progress + dt / 0.22).min(1.0);
+                imp.progress.set(next);
+                if next >= 1.0 {
+                    *imp.previous_tex.borrow_mut() = None;
+                    imp.last_tick_us.set(None);
+                }
+                widget.queue_draw();
+            } else {
+                imp.last_tick_us.set(None);
+            }
+            glib::ControlFlow::Continue
+        });
+        obj
+    }
+
+    fn set_preview(&self, id: &str, tex: Option<gdk::Texture>, direction: f32) {
+        let imp = self.imp();
+        if imp.current_id.borrow().as_deref() == Some(id) {
+            return;
+        }
+        let prev = imp.current_tex.borrow_mut().take();
+        *imp.current_tex.borrow_mut() = tex.clone();
+        *imp.current_id.borrow_mut() = Some(id.to_string());
+        if prev.is_some() && tex.is_some() {
+            *imp.previous_tex.borrow_mut() = prev;
+            imp.direction.set(direction);
+            imp.progress.set(0.0);
+            imp.last_tick_us.set(None);
+        } else {
+            *imp.previous_tex.borrow_mut() = None;
+            imp.progress.set(1.0);
+            imp.last_tick_us.set(None);
+        }
+        self.queue_draw();
+    }
+
+    fn clear(&self) {
+        let imp = self.imp();
+        *imp.current_tex.borrow_mut() = None;
+        *imp.previous_tex.borrow_mut() = None;
+        *imp.current_id.borrow_mut() = None;
+        imp.progress.set(1.0);
+        imp.last_tick_us.set(None);
+        self.queue_draw();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_transition_easing_direction_and_contain_fit() {
+        assert_eq!(ease_out_cubic(-0.5), 0.0);
+        assert_eq!(ease_out_cubic(0.0), 0.0);
+        assert_eq!(ease_out_cubic(1.0), 1.0);
+        assert_eq!(ease_out_cubic(1.5), 1.0);
+        let mid = ease_out_cubic(0.5);
+        assert!(mid > 0.5 && mid < 1.0);
+
+        assert_eq!(transition_direction(None, 0), 0.0);
+        assert_eq!(transition_direction(Some(1), 2), 1.0);
+        assert_eq!(transition_direction(Some(2), 1), -1.0);
+        assert_eq!(transition_direction(Some(1), 1), 0.0);
+
+        // Wide texture in taller box fits width and centers vertically
+        let (x, y, w, h) = compute_contain_rect(800.0, 600.0, 1600.0, 800.0);
+        assert_eq!((x, y, w, h), (0.0, 100.0, 800.0, 400.0));
+
+        // Portrait texture in wide box fits height and centers horizontally
+        let (px, py, pw, ph) = compute_contain_rect(800.0, 600.0, 300.0, 600.0);
+        assert_eq!((px, py, pw, ph), (250.0, 0.0, 300.0, 600.0));
+
+        // Zero dimensions do not divide by zero
+        assert_eq!(
+            compute_contain_rect(0.0, 600.0, 800.0, 600.0),
+            (0.0, 0.0, 0.0, 0.0)
+        );
+        assert_eq!(
+            compute_contain_rect(800.0, 600.0, 0.0, 600.0),
+            (0.0, 0.0, 0.0, 0.0)
+        );
+    }
 
     #[test]
     fn five_percent_outer_margins() {
