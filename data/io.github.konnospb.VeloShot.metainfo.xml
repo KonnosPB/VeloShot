@@ -20,6 +20,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.2.3" date="2026-12-12">
+      <description>
+        <p>Zeitverzögerte Screenshots mit Live-Countdown-Badge im Tray-Icon und abbrechbarem Countdown-Fenster, native 1:1-Mehrmonitor-Aufnahme-Overlays ohne Quetschen, wählbare Textfarbe für Text- und Sprechblasen-Elemente im Editor sowie sanfte GPU-Übergänge mit Hintergrund-Vorladen in der Karussell-Großvorschau.</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-06">
       <description>
         <p>Wayland-GlobalShortcuts-Portal mit automatischem Re-Arming nach Neustart/Anmeldung, mitwachsende transparente Editor-Zeichenfläche, neue untere Farb-/Stil-Leiste mit kontextueller Verpixelungsstärke, kompaktere Portal-Tastenkürzel-Einstellungen, schlichtes 2-Farben-Tray-Icon und eigenständiges Einstellungsfenster.</p>

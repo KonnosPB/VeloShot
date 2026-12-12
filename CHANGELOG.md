@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-12
+
 ### Added
 - **Delayed Screenshot Capture with Live Countdown:** Added full timed-snapshot support (`3 s`, `5 s`, `10 s`, or custom `1..=60 s`) across the system tray submenu, main window `adw::SplitButton` popover, overlay mini-bar, Preferences (`custom_delay_secs` and `delayed_capture_mode`), and CLI/IPC (`veloshot capture --delay <SEC>` / `-d <SEC>`, `--fullscreen` / `-f`, `--region`), featuring a live numeric countdown badge in the top-bar tray icon and a cancelable floating countdown pill (localized in all 17 languages).
 - **Editor Text Color Picker for Text & Speech Bubbles:** Added customizable text color selection directly inside the inline text/speech-bubble popover (with live canvas preview when editing existing annotations) and as a contextual **Text Color** swatch picker in the editor bottom style bar, while preserving custom text colors across subsequent background fill changes and adapting drop-shadow contrast for dark text on light backgrounds (localized in all 17 languages).
