@@ -396,6 +396,16 @@ fn discover_monitor_slices() -> Vec<MonitorSlice> {
 
 /// Opens the fullscreen interactive selection overlay on top of the frozen screenshot.
 pub fn open_region_overlay(state: AppState, full_img: RgbaImage) {
+    open_region_overlay_with_token(state, full_img, None);
+}
+
+/// Opens the fullscreen interactive selection overlay, optionally applying a Wayland
+/// activation token (`startup-id`) so the compositor raises and focuses it above active windows.
+pub fn open_region_overlay_with_token(
+    state: AppState,
+    full_img: RgbaImage,
+    activation_token: Option<String>,
+) {
     let canvas = OverlayCanvas::new(&full_img);
     let img_rc = Rc::new(full_img);
     let completed = Rc::new(Cell::new(false));
@@ -409,6 +419,35 @@ pub fn open_region_overlay(state: AppState, full_img: RgbaImage) {
         .decorated(false)
         .fullscreened(true)
         .build();
+
+    let close_cb: Rc<dyn Fn()> = {
+        let win_active_close = window.clone();
+        Rc::new(move || win_active_close.close())
+    };
+    *state.active_overlay_close.borrow_mut() = Some(Rc::clone(&close_cb));
+    let active_overlay_req = Rc::clone(&state.active_overlay_close);
+    let close_cb_req = Rc::clone(&close_cb);
+    window.connect_close_request(move |_| {
+        let mut slot = active_overlay_req.borrow_mut();
+        if slot
+            .as_ref()
+            .is_some_and(|cur| Rc::ptr_eq(cur, &close_cb_req))
+        {
+            *slot = None;
+        }
+        glib::Propagation::Proceed
+    });
+    let active_overlay_destroy = Rc::clone(&state.active_overlay_close);
+    let close_cb_destroy = Rc::clone(&close_cb);
+    window.connect_destroy(move |_| {
+        let mut slot = active_overlay_destroy.borrow_mut();
+        if slot
+            .as_ref()
+            .is_some_and(|cur| Rc::ptr_eq(cur, &close_cb_destroy))
+        {
+            *slot = None;
+        }
+    });
 
     if let Some(cursor) = gdk::Cursor::from_name("crosshair", None) {
         window.set_cursor(Some(&cursor));
@@ -884,6 +923,13 @@ pub fn open_region_overlay(state: AppState, full_img: RgbaImage) {
     window.add_controller(key_ctrl);
 
     window.set_child(Some(&overlay));
+    if let Some(tok) = activation_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        window.set_startup_id(tok);
+    }
     window.present();
     canvas.grab_focus();
 }

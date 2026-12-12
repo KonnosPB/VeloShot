@@ -1617,6 +1617,14 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
             "Systeemschermafdruk op Print uitgeschakeld",
             "Schermata di sistema su Stamp disattivata",
         ),
+        "Try again" => pick(
+            lang,
+            "Δοκιμή ξανά",
+            "Réessayer",
+            "Reintentar",
+            "Opnieuw proberen",
+            "Riprova",
+        ),
 
         _ => None,
     }

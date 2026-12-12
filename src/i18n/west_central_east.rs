@@ -1946,6 +1946,15 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
             "Captura de sistem pe Print a fost dezactivată",
             "Системний знімок на Print вимкнено",
         ),
+        "Try again" => pick(
+            lang,
+            "Tentar novamente",
+            "Spróbuj ponownie",
+            "Zkusit znovu",
+            "Újrapróbálás",
+            "Încearcă din nou",
+            "Спробувати знову",
+        ),
 
         _ => None,
     }

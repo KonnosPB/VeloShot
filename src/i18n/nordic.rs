@@ -1346,6 +1346,13 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
             "Systemets skjermbilde på Print deaktivert",
             "Järjestelmän Print-kuvakaappaus poistettu käytöstä",
         ),
+        "Try again" => pick(
+            lang,
+            "Försök igen",
+            "Prøv igen",
+            "Prøv på nytt",
+            "Yritä uudelleen",
+        ),
 
         _ => None,
     }
