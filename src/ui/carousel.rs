@@ -1,7 +1,7 @@
 //! 60+ FPS interactive screenshot history carousel supporting all 5 screen positions.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gtk4::{cairo, gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
@@ -23,6 +23,7 @@ struct CarouselState {
     last_frame_us: Option<i64>,
     thumb_cache: HashMap<String, cairo::ImageSurface>,
     preview_cache: HashMap<String, gdk::Texture>,
+    preview_loading: HashSet<String>,
     card_rects: Vec<(usize, f64, f64, f64, f64)>,
 }
 
@@ -36,6 +37,7 @@ impl CarouselState {
             last_frame_us: None,
             thumb_cache: HashMap::new(),
             preview_cache: HashMap::new(),
+            preview_loading: HashSet::new(),
             card_rects: Vec::new(),
         }
     }
@@ -158,6 +160,9 @@ pub fn open_carousel(state: AppState) {
         .spacing(10)
         .css_classes(["carousel-dock", enter_class])
         .build();
+    let is_vert = position.is_vertical();
+    dock.set_vexpand(is_vert);
+    dock.set_hexpand(!is_vert);
     configure_dock_placement(&dock, position);
 
     let meta_box = gtk4::Box::builder()
@@ -191,9 +196,9 @@ pub fn open_carousel(state: AppState) {
 
     // Carousel DrawingArea
     let drawing_area = gtk4::DrawingArea::builder()
-        .hexpand(true)
-        .vexpand(true)
-        .margin_top(if position.is_vertical() { 0 } else { 10 })
+        .hexpand(!is_vert)
+        .vexpand(is_vert)
+        .margin_top(if is_vert { 0 } else { 10 })
         .can_focus(true)
         .focusable(true)
         .build();
@@ -339,6 +344,31 @@ pub fn open_carousel(state: AppState) {
     }
     toast_overlay.set_child(Some(&backdrop));
 
+    // Async background preloader for neighbor preview textures (zero main-thread decode hitch)
+    let (preload_tx, preload_rx) = async_channel::unbounded::<(String, i32, i32, Vec<u8>)>();
+    {
+        let cstate_preload = Rc::clone(&cstate);
+        glib::spawn_future_local(async move {
+            while let Ok((id, w, h, raw)) = preload_rx.recv().await {
+                let mut st = cstate_preload.borrow_mut();
+                st.preview_loading.remove(&id);
+                if st.items.iter().any(|item| item.id == id) && !st.preview_cache.contains_key(&id)
+                {
+                    let stride = (w as usize) * 4;
+                    let tex = gdk::MemoryTexture::new(
+                        w,
+                        h,
+                        gdk::MemoryFormat::R8g8b8a8,
+                        &glib::Bytes::from_owned(raw),
+                        stride,
+                    )
+                    .upcast::<gdk::Texture>();
+                    st.preview_cache.insert(id, tex);
+                }
+            }
+        });
+    }
+
     // Helper to refresh counter label, prominent date, full preview, and button sensitivity
     let last_preview_index = Rc::new(Cell::new(None::<usize>));
     let update_ui_meta = {
@@ -349,6 +379,7 @@ pub fn open_carousel(state: AppState) {
         let preview_card = preview_card.clone();
         let preview_canvas = preview_canvas.clone();
         let last_preview_index = Rc::clone(&last_preview_index);
+        let preload_tx = preload_tx.clone();
         let copy_btn = copy_btn.clone();
         let edit_btn = edit_btn.clone();
         let save_btn = save_btn.clone();
@@ -368,6 +399,7 @@ pub fn open_carousel(state: AppState) {
                 preview_canvas.set_preview(&item.id, tex, dir);
                 last_preview_index.set(Some(sel));
                 preview_card.set_visible(true);
+                schedule_neighbor_preloads(&mut st, &store, &preload_tx);
             } else {
                 date_lbl.set_text(tr("Verlauf", "History"));
                 counter_lbl.set_text(tr(
@@ -387,11 +419,13 @@ pub fn open_carousel(state: AppState) {
     };
     update_ui_meta();
 
-    // 60+ FPS critically damped spring physics tick callback
+    // 60+ FPS critically damped spring physics tick callback (drives both strip and preview transition)
     let cstate_tick = Rc::clone(&cstate);
     let area_tick = drawing_area.clone();
+    let preview_canvas_tick = preview_canvas.clone();
     drawing_area.add_tick_callback(move |area, clock| {
         let now = clock.frame_time();
+        preview_canvas_tick.tick(now);
         let mut st = cstate_tick.borrow_mut();
         let dt = match st.last_frame_us {
             Some(prev) => ((now - prev) as f64 / 1_000_000.0).clamp(0.001, 0.033),
@@ -677,6 +711,7 @@ pub fn open_carousel(state: AppState) {
                 let mut st = cstate.borrow_mut();
                 st.thumb_cache.remove(&item.id);
                 st.preview_cache.remove(&item.id);
+                st.preview_loading.remove(&item.id);
                 st.items.retain(|i| i.id != item.id);
                 if st.selected >= st.items.len() && !st.items.is_empty() {
                     st.selected = st.items.len() - 1;
@@ -731,7 +766,9 @@ pub fn open_carousel(state: AppState) {
     }
     {
         let flip_css = flip_css.clone();
+        let preload_tx_close = preload_tx.clone();
         window.connect_destroy(move |_| {
+            preload_tx_close.close();
             if let Some(display) = gdk::Display::default() {
                 gtk4::style_context_remove_provider_for_display(&display, &flip_css);
             }
@@ -1114,6 +1151,67 @@ fn ease_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn compute_preview_natural_size(tex_size: Option<(i32, i32)>, horizontal: bool) -> i32 {
+    match (tex_size, horizontal) {
+        (Some((tw, _)), true) => tw.max(1280),
+        (Some((_, th)), false) => th.max(720),
+        (None, true) => 1280,
+        (None, false) => 720,
+    }
+}
+
+fn compute_preview_glide_px(axis_len: f32) -> f32 {
+    (axis_len * 0.085).clamp(48.0, 128.0)
+}
+
+fn schedule_neighbor_preloads(
+    st: &mut CarouselState,
+    store: &crate::history::HistoryStore,
+    tx: &async_channel::Sender<(String, i32, i32, Vec<u8>)>,
+) {
+    if st.items.len() <= 1 {
+        return;
+    }
+    let len = st.items.len() as isize;
+    let sel = st.selected as isize;
+    let mut jobs = Vec::new();
+    for offset in [-1_isize, 1, -2, 2] {
+        let idx = sel + offset;
+        if idx >= 0 && idx < len {
+            let item = &st.items[idx as usize];
+            if !st.preview_cache.contains_key(&item.id)
+                && st.preview_loading.insert(item.id.clone())
+            {
+                jobs.push((item.id.clone(), store.image_path(item)));
+            }
+        }
+    }
+    if jobs.is_empty() {
+        return;
+    }
+    let tx = tx.clone();
+    std::thread::spawn(move || {
+        for (id, path) in jobs {
+            if tx.is_closed() {
+                break;
+            }
+            if let Ok(dyn_img) = image::open(&path) {
+                let rgba = dyn_img.to_rgba8();
+                let w = rgba.width() as i32;
+                let h = rgba.height() as i32;
+                if w > 0 && h > 0 && tx.send_blocking((id, w, h, rgba.into_raw())).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+}
+
 fn compute_contain_rect(
     bounds_w: f32,
     bounds_h: f32,
@@ -1176,6 +1274,19 @@ mod preview_imp {
     impl ObjectImpl for PreviewCanvas {}
 
     impl WidgetImpl for PreviewCanvas {
+        fn measure(&self, orientation: gtk4::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
+            let tex_size = self
+                .current_tex
+                .borrow()
+                .as_ref()
+                .map(|t| (t.width(), t.height()));
+            let natural = compute_preview_natural_size(
+                tex_size,
+                orientation == gtk4::Orientation::Horizontal,
+            );
+            (0, natural, -1, -1)
+        }
+
         fn snapshot(&self, snapshot: &gtk4::Snapshot) {
             let widget = self.obj();
             let w = widget.width() as f32;
@@ -1186,10 +1297,12 @@ mod preview_imp {
 
             snapshot.push_clip(&graphene::Rect::new(0.0, 0.0, w, h));
 
-            let e = ease_out_cubic(self.progress.get());
+            let progress = self.progress.get();
+            let fade = smoothstep(progress);
+            let motion = ease_out_cubic(progress);
             let dir = self.direction.get();
-            let glide_px = 26.0_f32;
             let vert = self.vertical.get();
+            let glide_px = compute_preview_glide_px(if vert { h } else { w });
 
             #[allow(clippy::too_many_arguments)]
             fn draw_tex(
@@ -1225,7 +1338,7 @@ mod preview_imp {
                 snapshot.restore();
             }
 
-            if e < 0.999
+            if progress < 0.999
                 && let Some(prev) = self.previous_tex.borrow().as_ref()
             {
                 draw_tex(
@@ -1233,17 +1346,17 @@ mod preview_imp {
                     prev,
                     w,
                     h,
-                    1.0 - e,
-                    -dir * glide_px * e,
-                    1.0 - 0.025 * e,
+                    1.0 - fade,
+                    -dir * glide_px * motion,
+                    1.0 - 0.055 * motion,
                     vert,
                 );
             }
             if let Some(curr) = self.current_tex.borrow().as_ref() {
-                let (alpha, shift, scale) = if e >= 0.999 {
+                let (alpha, shift, scale) = if progress >= 0.999 {
                     (1.0, 0.0, 1.0)
                 } else {
-                    (e, dir * glide_px * (1.0 - e), 0.985 + 0.015 * e)
+                    (fade, dir * glide_px * (1.0 - motion), 0.95 + 0.05 * motion)
                 };
                 draw_tex(snapshot, curr, w, h, alpha, shift, scale, vert);
             }
@@ -1265,29 +1378,29 @@ impl PreviewCanvas {
         obj.imp().vertical.set(vertical);
         obj.set_hexpand(true);
         obj.set_vexpand(true);
-        obj.add_tick_callback(|widget, clock| {
-            let imp = widget.imp();
-            let progress = imp.progress.get();
-            if progress < 1.0 {
-                let now = clock.frame_time();
-                let dt = match imp.last_tick_us.get() {
-                    Some(prev) => ((now - prev) as f32 / 1_000_000.0).clamp(0.001, 0.05),
-                    None => 1.0 / 60.0,
-                };
-                imp.last_tick_us.set(Some(now));
-                let next = (progress + dt / 0.22).min(1.0);
-                imp.progress.set(next);
-                if next >= 1.0 {
-                    *imp.previous_tex.borrow_mut() = None;
-                    imp.last_tick_us.set(None);
-                }
-                widget.queue_draw();
-            } else {
-                imp.last_tick_us.set(None);
-            }
-            glib::ControlFlow::Continue
-        });
         obj
+    }
+
+    fn tick(&self, now_us: i64) -> bool {
+        let imp = self.imp();
+        let progress = imp.progress.get();
+        if progress >= 1.0 {
+            imp.last_tick_us.set(None);
+            return false;
+        }
+        let dt = match imp.last_tick_us.get() {
+            Some(prev) => ((now_us - prev) as f32 / 1_000_000.0).clamp(0.001, 0.05),
+            None => 1.0 / 60.0,
+        };
+        imp.last_tick_us.set(Some(now_us));
+        let next = (progress + dt / 0.34).min(1.0);
+        imp.progress.set(next);
+        if next >= 1.0 {
+            *imp.previous_tex.borrow_mut() = None;
+            imp.last_tick_us.set(None);
+        }
+        self.queue_draw();
+        true
     }
 
     fn set_preview(&self, id: &str, tex: Option<gdk::Texture>, direction: f32) {
@@ -1295,6 +1408,7 @@ impl PreviewCanvas {
         if imp.current_id.borrow().as_deref() == Some(id) {
             return;
         }
+        let had_prev = imp.current_tex.borrow().is_some();
         let prev = imp.current_tex.borrow_mut().take();
         *imp.current_tex.borrow_mut() = tex.clone();
         *imp.current_id.borrow_mut() = Some(id.to_string());
@@ -1307,6 +1421,9 @@ impl PreviewCanvas {
             *imp.previous_tex.borrow_mut() = None;
             imp.progress.set(1.0);
             imp.last_tick_us.set(None);
+        }
+        if !had_prev && tex.is_some() {
+            self.queue_resize();
         }
         self.queue_draw();
     }
@@ -1334,6 +1451,26 @@ mod tests {
         assert_eq!(ease_out_cubic(1.5), 1.0);
         let mid = ease_out_cubic(0.5);
         assert!(mid > 0.5 && mid < 1.0);
+
+        assert_eq!(smoothstep(-0.5), 0.0);
+        assert_eq!(smoothstep(0.0), 0.0);
+        assert_eq!(smoothstep(0.5), 0.5);
+        assert_eq!(smoothstep(1.0), 1.0);
+        assert_eq!(smoothstep(1.5), 1.0);
+
+        assert_eq!(compute_preview_natural_size(None, true), 1280);
+        assert_eq!(compute_preview_natural_size(None, false), 720);
+        assert_eq!(compute_preview_natural_size(Some((400, 300)), true), 1280);
+        assert_eq!(compute_preview_natural_size(Some((400, 300)), false), 720);
+        assert_eq!(compute_preview_natural_size(Some((1920, 1080)), true), 1920);
+        assert_eq!(
+            compute_preview_natural_size(Some((1920, 1080)), false),
+            1080
+        );
+
+        assert_eq!(compute_preview_glide_px(200.0), 48.0);
+        assert!((compute_preview_glide_px(1000.0) - 85.0).abs() < 0.001);
+        assert_eq!(compute_preview_glide_px(3000.0), 128.0);
 
         assert_eq!(transition_direction(None, 0), 0.0);
         assert_eq!(transition_direction(Some(1), 2), 1.0);
