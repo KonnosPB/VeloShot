@@ -352,7 +352,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
             "In Zwischenablage kopieren (Ctrl+C)",
             "Copy to clipboard (Ctrl+C)",
         ))
-        .css_classes(["editor-bar-btn", "editor-bar-copy", tool_size_cls])
+        .css_classes(["editor-bar-btn", tool_size_cls])
         .build();
     let save_btn = gtk4::Button::builder()
         .child(&icons::icon_image("jas-save", hdr_px))
