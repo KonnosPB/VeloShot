@@ -300,22 +300,23 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
 
     // --- HeaderBar: Undo/Redo, Title, Copy/Export/Apply ---
     let header = adw::HeaderBar::new();
+    header.add_css_class("editor-headerbar");
 
     let undo_btn = gtk4::Button::builder()
         .child(&icons::icon_image("jas-undo", hdr_px))
         .tooltip_text(tr("Rückgängig (Ctrl+Z)", "Undo (Ctrl+Z)"))
-        .css_classes(["flat", "editor-bar-btn", tool_size_cls])
+        .css_classes(["editor-bar-btn", tool_size_cls])
         .sensitive(false)
         .build();
     let redo_btn = gtk4::Button::builder()
         .child(&icons::icon_image("jas-redo", hdr_px))
         .tooltip_text(tr("Wiederholen (Ctrl+Y)", "Redo (Ctrl+Y)"))
-        .css_classes(["flat", "editor-bar-btn", tool_size_cls])
+        .css_classes(["editor-bar-btn", tool_size_cls])
         .sensitive(false)
         .build();
     let hist_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
-        .spacing(2)
+        .spacing(4)
         .build();
     hist_box.append(&undo_btn);
     hist_box.append(&redo_btn);
@@ -327,7 +328,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
             "Verlauf-Karussell öffnen (Ctrl+H)",
             "Open Carousel History (Ctrl+H)",
         ))
-        .css_classes(["flat", "editor-bar-btn", tool_size_cls])
+        .css_classes(["editor-bar-btn", tool_size_cls])
         .build();
     {
         let state_hist = state.clone();
@@ -343,7 +344,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
             "Übernehmen — in Historie speichern & kopieren",
             "Apply — save to history & copy",
         ))
-        .css_classes(["flat", "editor-bar-btn", "editor-bar-apply", tool_size_cls])
+        .css_classes(["editor-bar-btn", "editor-bar-apply", tool_size_cls])
         .build();
     let copy_btn = gtk4::Button::builder()
         .child(&icons::icon_image("jas-copy", hdr_px))
@@ -351,12 +352,12 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
             "In Zwischenablage kopieren (Ctrl+C)",
             "Copy to clipboard (Ctrl+C)",
         ))
-        .css_classes(["flat", "editor-bar-btn", tool_size_cls])
+        .css_classes(["editor-bar-btn", "editor-bar-copy", tool_size_cls])
         .build();
     let save_btn = gtk4::Button::builder()
         .child(&icons::icon_image("jas-save", hdr_px))
         .tooltip_text(tr("Exportieren… (Ctrl+S)", "Export… (Ctrl+S)"))
-        .css_classes(["flat", "editor-bar-btn", tool_size_cls])
+        .css_classes(["editor-bar-btn", tool_size_cls])
         .build();
     let ocr_btn = gtk4::Button::builder()
         .child(&icons::icon_image("jas-ocr", hdr_px))
@@ -364,7 +365,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
             "Text im Bild per OCR (Tesseract) erkennen & kopieren",
             "Recognize & copy text via OCR (Tesseract)",
         ))
-        .css_classes(["flat", "editor-bar-btn", tool_size_cls])
+        .css_classes(["editor-bar-btn", tool_size_cls])
         .build();
     header.pack_end(&apply_btn);
     header.pack_end(&save_btn);

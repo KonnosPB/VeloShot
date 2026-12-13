@@ -19,9 +19,10 @@ fn format_delayed_label(secs: u64) -> String {
 /// Opens (or focuses) the main application window.
 pub fn open_main_window(state: AppState) {
     let header = adw::HeaderBar::new();
+    header.add_css_class("editor-headerbar");
     let prefs_btn = gtk4::Button::builder()
         .child(&icons::icon_image("jas-settings", 20))
-        .css_classes(["flat", "editor-bar-btn"])
+        .css_classes(["editor-bar-btn", "tool-size-medium"])
         .tooltip_text(tr("Einstellungen", "Preferences"))
         .build();
     header.pack_end(&prefs_btn);

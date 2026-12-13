@@ -280,13 +280,40 @@ pub fn install_css() {
             min-width: 48px;
             min-height: 46px;
             padding: 6px 10px;
-            transition: background-color 140ms ease, transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+            background-color: rgba(255, 255, 255, 0.06);
+            border: 1px solid rgba(255, 255, 255, 0.11);
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+            transition: background-color 150ms ease, border-color 150ms ease, box-shadow 160ms ease, transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
         }
         .capture-toolbar button:hover {
-            transform: translateY(-1px) scale(1.05);
+            background-color: rgba(255, 255, 255, 0.14);
+            border-color: rgba(110, 168, 254, 0.45);
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 4px 12px rgba(0, 0, 0, 0.30);
+            transform: translateY(-2px) scale(1.05);
         }
         .capture-toolbar button:active {
             transform: scale(0.95);
+        }
+        .capture-toolbar button.capture-toolbar-primary {
+            background-color: rgba(53, 132, 228, 0.22);
+            border-color: rgba(110, 168, 254, 0.55);
+            box-shadow: inset 0 1px 0 rgba(160, 204, 255, 0.24), 0 4px 14px rgba(53, 132, 228, 0.22);
+        }
+        .capture-toolbar button.capture-toolbar-primary:hover {
+            background-color: rgba(53, 132, 228, 0.34);
+            border-color: rgba(110, 168, 254, 0.82);
+        }
+        .capture-toolbar button.capture-toolbar-close {
+            min-width: 42px;
+            min-height: 42px;
+            padding: 6px;
+            border-radius: 999px;
+            background-color: rgba(224, 108, 117, 0.12);
+            border-color: rgba(224, 108, 117, 0.28);
+        }
+        .capture-toolbar button.capture-toolbar-close:hover {
+            background-color: rgba(224, 108, 117, 0.26);
+            border-color: rgba(224, 108, 117, 0.68);
         }
         button.tool-icon-btn,
         togglebutton.tool-icon-btn {
@@ -331,48 +358,72 @@ pub fn install_css() {
             border-color: rgba(110, 168, 254, 0.55);
             box-shadow: inset 3px 0 0 #6ea8fe, 0 2px 8px rgba(53, 132, 228, 0.22);
         }
-        button.editor-bar-btn {
-            background-color: transparent;
-            border: 1px solid transparent;
-            border-radius: 9px;
-            transition: background-color 140ms ease, border-color 140ms ease, box-shadow 150ms ease, transform 120ms ease;
+        headerbar.editor-headerbar {
+            min-height: 44px;
+            padding-top: 2px;
+            padding-bottom: 2px;
         }
-        button.editor-bar-btn:hover {
-            background-color: rgba(255, 255, 255, 0.09);
-            border-color: rgba(255, 255, 255, 0.14);
+        headerbar.editor-headerbar button.editor-bar-btn {
+            margin-top: 3px;
+            margin-bottom: 3px;
+            border-radius: 10px;
+            background-color: rgba(255, 255, 255, 0.06);
+            border: 1px solid rgba(255, 255, 255, 0.11);
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+            transition: background-color 150ms ease, border-color 150ms ease, box-shadow 160ms ease, transform 130ms cubic-bezier(0.2, 0.8, 0.2, 1);
         }
-        button.editor-bar-btn:active {
-            transform: scale(0.95);
+        headerbar.editor-headerbar button.editor-bar-btn:hover {
+            background-color: rgba(255, 255, 255, 0.13);
+            border-color: rgba(110, 168, 254, 0.45);
+            transform: translateY(-1px) scale(1.04);
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15), 0 4px 12px rgba(0, 0, 0, 0.28);
         }
-        button.editor-bar-btn.editor-bar-apply {
-            background-color: rgba(88, 196, 154, 0.18);
-            border-color: rgba(88, 196, 154, 0.52);
-            box-shadow: inset 0 1px 0 rgba(160, 240, 208, 0.18);
+        headerbar.editor-headerbar button.editor-bar-btn:active {
+            transform: translateY(0px) scale(0.95);
         }
-        button.editor-bar-btn.editor-bar-apply:hover {
-            background-color: rgba(88, 196, 154, 0.30);
-            border-color: rgba(88, 196, 154, 0.78);
+        headerbar.editor-headerbar button.editor-bar-btn:disabled {
+            opacity: 0.36;
+            background-color: rgba(255, 255, 255, 0.03);
+            border-color: rgba(255, 255, 255, 0.05);
+            box-shadow: none;
         }
-        .editor-bar-btn.tool-size-small,
-        .linked > .editor-bar-btn.tool-size-small {
+        headerbar.editor-headerbar button.editor-bar-btn.editor-bar-copy {
+            background-color: rgba(53, 132, 228, 0.18);
+            border-color: rgba(110, 168, 254, 0.48);
+            box-shadow: inset 0 1px 0 rgba(160, 204, 255, 0.20);
+        }
+        headerbar.editor-headerbar button.editor-bar-btn.editor-bar-copy:hover {
+            background-color: rgba(53, 132, 228, 0.30);
+            border-color: rgba(110, 168, 254, 0.78);
+        }
+        headerbar.editor-headerbar button.editor-bar-btn.editor-bar-apply {
+            background-color: rgba(88, 196, 154, 0.20);
+            border-color: rgba(88, 196, 154, 0.55);
+            box-shadow: inset 0 1px 0 rgba(160, 240, 208, 0.22);
+        }
+        headerbar.editor-headerbar button.editor-bar-btn.editor-bar-apply:hover {
+            background-color: rgba(88, 196, 154, 0.32);
+            border-color: rgba(88, 196, 154, 0.82);
+        }
+        headerbar.editor-headerbar button.editor-bar-btn.tool-size-small {
             min-width: 28px;
             min-height: 26px;
             padding: 3px 5px;
         }
-        .editor-bar-btn.tool-size-medium,
-        .linked > .editor-bar-btn.tool-size-medium {
-            min-width: 32px;
+        headerbar.editor-headerbar button.editor-bar-btn.tool-size-medium {
+            min-width: 34px;
             min-height: 30px;
-            padding: 3px 6px;
+            padding: 3px 7px;
         }
-        .editor-bar-btn.tool-size-large,
-        .linked > .editor-bar-btn.tool-size-large {
-            min-width: 40px;
+        headerbar.editor-headerbar button.editor-bar-btn.tool-size-large {
+            min-width: 42px;
             min-height: 38px;
-            padding: 4px 8px;
+            padding: 4px 9px;
         }
         button.copy-success-flash,
-        button.copy-success-flash:hover {
+        button.copy-success-flash:hover,
+        headerbar.editor-headerbar button.copy-success-flash,
+        headerbar.editor-headerbar button.copy-success-flash:hover {
             background-color: rgba(88, 196, 154, 0.26);
             border-color: rgba(88, 196, 154, 0.80);
             box-shadow: inset 0 1px 0 rgba(180, 250, 220, 0.28), 0 0 14px rgba(88, 196, 154, 0.35);
