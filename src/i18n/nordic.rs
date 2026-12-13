@@ -158,13 +158,13 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
         ),
 
         // --- CLI Help ---
-        "VeloShot v{VERSION}\nFast Ubuntu Wayland screenshot tool with live loupe, carousel history, and annotation editor.\n\nUSAGE:\n    veloshot [OPTIONS] [COMMAND]\n\nCOMMANDS:\n    (no command)  Start region capture directly (loupe + mini-bar) and keep tray active\n    capture       Start region capture immediately\n    history       Open carousel history\n    window        Open main hub window\n    settings      Open preferences dialog\n    daemon        Run background tray service quietly\n    quit          Quit running background instance cleanly\n\nOPTIONS:\n    --log         Also write GLib/GTK warnings to log file (or VELOSHOT_LOG=1)\n    --help, -h    Show this help message\n    --version, -V Show version information" => {
+        "VeloShot v{VERSION}\nFast Ubuntu Wayland screenshot tool with live loupe, carousel history, and annotation editor.\n\nUSAGE:\n    veloshot [OPTIONS] [COMMAND]\n\nCOMMANDS:\n    (no command)  Start region capture directly (loupe + mini-bar) and keep tray active\n    capture       Start region capture immediately\n    history       Open carousel history\n    window        Open main hub window\n    settings      Open preferences dialog\n    daemon        Run background tray service quietly\n    quit          Quit running background instance cleanly\n\nOPTIONS:\n    --delay, -d <SEC>   Delay capture by N seconds (0..=300)\n    --fullscreen, -f    Capture fullscreen directly after delay\n    --region            Open region overlay after delay\n    --log               Also write GLib/GTK warnings to log file (or VELOSHOT_LOG=1)\n    --help, -h          Show this help message\n    --version, -V       Show version information" => {
             pick(
                 lang,
-                "VeloShot v{VERSION}\nSnabbt skärmdumpsverktyg för Ubuntu Wayland med live-lupp, historikkarusell och redigerare.\n\nANVÄNDNING:\n    veloshot [FLAGGOR] [KOMMANDO]\n\nKOMMANDON:\n    (inget)       Starta områdesfångst direkt (lupp + minifält) och håll ikon aktiv\n    capture       Starta områdesfångst omedelbart\n    history       Öppna historikkarusell\n    window        Öppna huvudfönster\n    settings      Öppna inställningar\n    daemon        Kör bakgrundstjänst tyst\n    quit          Avsluta bakgrundsinstans rent\n\nFLAGGOR:\n    --log         Skriv även GLib/GTK-varningar till loggfil (eller VELOSHOT_LOG=1)\n    --help, -h    Visa denna hjälptext\n    --version, -V Visa versionsinformation",
-                "VeloShot v{VERSION}\nHurtigt skærmbilledeværktøj til Ubuntu Wayland med live-lup, historikkarrusel og redigering.\n\nBRUG:\n    veloshot [TILVALG] [KOMMANDO]\n\nKOMMANDOER:\n    (ingen)       Start områdeoptagelse direkte (lup + minilinje) og hold bakkeikon aktivt\n    capture       Start områdeoptagelse med det samme\n    history       Åbn historikkarrusel\n    window        Åbn hovedvindue\n    settings      Åbn indstillinger\n    daemon        Kør baggrundstjeneste stille\n    quit          Afslut kørende baggrundsinstans pænt\n\nTILVALG:\n    --log         Skriv også GLib/GTK-advarsler til logfil (eller VELOSHOT_LOG=1)\n    --help, -h    Vis denne hjælpebesked\n    --version, -V Vis versionsinformation",
-                "VeloShot v{VERSION}\nRaskt skjermbildeverktøy for Ubuntu Wayland med direktelupe, historikk-karusell og redigering.\n\nBRUK:\n    veloshot [VALG] [KOMMANDO]\n\nKOMMANDOER:\n    (ingen)       Start områdeopptak direkte (lupe + minilinje) og hold systemikon aktivt\n    capture       Start områdeopptak umiddelbart\n    history       Åpne historikk-karusell\n    window        Åpne hovedvindu\n    settings      Åpne innstillinger\n    daemon        Kjør bakgrunnstjeneste stille\n    quit          Avslutt kjørende bakgrunnsinstans rent\n\nVALG:\n    --log         Skriv også GLib/GTK-advarsler til loggfil (eller VELOSHOT_LOG=1)\n    --help, -h    Vis denne hjelpeteksten\n    --version, -V Vis versjonsinformasjon",
-                "VeloShot v{VERSION}\nNopea kuvakaappaustyökalu Ubuntu Waylandille: live-suurennuslasi, historiakaruselli ja muokkain.\n\nKÄYTTÖ:\n    veloshot [VALITSIMET] [KOMENTO]\n\nKOMENNOT:\n    (ei komentoa) Aloita aluekaappaus suoraan (suurennuslasi + minipalkki) ja pidä kuvake aktiivisena\n    capture       Aloita aluekaappaus heti\n    history       Avaa historiakaruselli\n    window        Avaa pääikkuna\n    settings      Avaa asetukset\n    daemon        Suorita taustapalvelu hiljaisesti\n    quit          Sulje käynnissä oleva taustaprosessi siististi\n\nVALITSIMET:\n    --log         Kirjoita myös GLib/GTK-varoitukset lokiin (tai VELOSHOT_LOG=1)\n    --help, -h    Näytä tämä ohje\n    --version, -V Näytä versiotiedot",
+                "VeloShot v{VERSION}\nSnabbt skärmdumpsverktyg för Ubuntu Wayland med live-lupp, historikkarusell och redigerare.\n\nANVÄNDNING:\n    veloshot [FLAGGOR] [KOMMANDO]\n\nKOMMANDON:\n    (inget)       Starta områdesfångst direkt (lupp + minifält) och håll ikon aktiv\n    capture       Starta områdesfångst omedelbart\n    history       Öppna historikkarusell\n    window        Öppna huvudfönster\n    settings      Öppna inställningar\n    daemon        Kör bakgrundstjänst tyst\n    quit          Avsluta bakgrundsinstans rent\n\nFLAGGOR:\n    --delay, -d <SEC>   Fördröj fångst med N sekunder (0..=300)\n    --fullscreen, -f    Fånga helskärm direkt efter fördröjning\n    --region            Öppna områdesval efter fördröjning\n    --log               Skriv även GLib/GTK-varningar till loggfil (eller VELOSHOT_LOG=1)\n    --help, -h          Visa denna hjälptext\n    --version, -V       Visa versionsinformation",
+                "VeloShot v{VERSION}\nHurtigt skærmbilledeværktøj til Ubuntu Wayland med live-lup, historikkarrusel og redigering.\n\nBRUG:\n    veloshot [TILVALG] [KOMMANDO]\n\nKOMMANDOER:\n    (ingen)       Start områdeoptagelse direkte (lup + minilinje) og hold bakkeikon aktivt\n    capture       Start områdeoptagelse med det samme\n    history       Åbn historikkarrusel\n    window        Åbn hovedvindue\n    settings      Åbn indstillinger\n    daemon        Kør baggrundstjeneste stille\n    quit          Afslut kørende baggrundsinstans pænt\n\nTILVALG:\n    --delay, -d <SEC>   Forsink optagelse med N sekunder (0..=300)\n    --fullscreen, -f    Optag fuld skærm direkte efter forsinkelse\n    --region            Åbn områdevalg efter forsinkelse\n    --log               Skriv også GLib/GTK-advarsler til logfil (eller VELOSHOT_LOG=1)\n    --help, -h          Vis denne hjælpebesked\n    --version, -V       Vis versionsinformation",
+                "VeloShot v{VERSION}\nRaskt skjermbildeverktøy for Ubuntu Wayland med direktelupe, historikk-karusell og redigering.\n\nBRUK:\n    veloshot [VALG] [KOMMANDO]\n\nKOMMANDOER:\n    (ingen)       Start områdeopptak direkte (lupe + minilinje) og hold systemikon aktivt\n    capture       Start områdeopptak umiddelbart\n    history       Åpne historikk-karusell\n    window        Åpne hovedvindu\n    settings      Åpne innstillinger\n    daemon        Kjør bakgrunnstjeneste stille\n    quit          Avslutt kjørende bakgrunnsinstans rent\n\nVALG:\n    --delay, -d <SEC>   Utsett opptak med N sekunder (0..=300)\n    --fullscreen, -f    Ta fullskjerm direkte etter nedtelling\n    --region            Åpne områdevalg etter nedtelling\n    --log               Skriv også GLib/GTK-advarsler til loggfil (eller VELOSHOT_LOG=1)\n    --help, -h          Vis denne hjelpeteksten\n    --version, -V       Vis versjonsinformasjon",
+                "VeloShot v{VERSION}\nNopea kuvakaappaustyökalu Ubuntu Waylandille: live-suurennuslasi, historiakaruselli ja muokkain.\n\nKÄYTTÖ:\n    veloshot [VALITSIMET] [KOMENTO]\n\nKOMENNOT:\n    (ei komentoa) Aloita aluekaappaus suoraan (suurennuslasi + minipalkki) ja pidä kuvake aktiivisena\n    capture       Aloita aluekaappaus heti\n    history       Avaa historiakaruselli\n    window        Avaa pääikkuna\n    settings      Avaa asetukset\n    daemon        Suorita taustapalvelu hiljaisesti\n    quit          Sulje käynnissä oleva taustaprosessi siististi\n\nVALITSIMET:\n    --delay, -d <SEC>   Viivästä kaappausta N sekuntia (0..=300)\n    --fullscreen, -f    Kaappaa koko näyttö suoraan viiveen jälkeen\n    --region            Avaa aluevalinta viiveen jälkeen\n    --log               Kirjoita myös GLib/GTK-varoitukset lokiin (tai VELOSHOT_LOG=1)\n    --help, -h          Näytä tämä ohje\n    --version, -V       Näytä versiotiedot",
             )
         }
         "Log file" => pick(lang, "Loggfil", "Logfil", "Loggfil", "Lokitiedosto"),
@@ -761,12 +761,12 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
             "Ta bilde av hele skjermen (Enter)",
             "Kaappaa koko näyttö (Enter)",
         ),
-        "Capture all monitors together (Enter)" => pick(
+        "Capture all monitors together (Shift+Enter)" => pick(
             lang,
-            "Fånga alla skärmar tillsammans (Enter)",
-            "Optag alle skærme samlet (Enter)",
-            "Ta bilde av alle skjermer samlet (Enter)",
-            "Kaappaa kaikki näytöt yhdessä (Enter)",
+            "Fånga alla skärmar tillsammans (Skift+Enter)",
+            "Optag alle skærme samlet (Shift+Enter)",
+            "Ta bilde av alle skjermer samlet (Shift+Enter)",
+            "Kaappaa kaikki näytöt yhdessä (Shift+Enter)",
         ),
         "Choose single window via GNOME dialog" => pick(
             lang,
@@ -1345,6 +1345,137 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
             "Systemets skærmbillede på Print deaktiveret",
             "Systemets skjermbilde på Print deaktivert",
             "Järjestelmän Print-kuvakaappaus poistettu käytöstä",
+        ),
+        "Select Region (1:1 Overlay)" => pick(
+            lang,
+            "Välj område (1:1-överlägg)",
+            "Vælg område (1:1-overlay)",
+            "Velg område (1:1-overlegg)",
+            "Valitse alue (1:1-peittokuva)",
+        ),
+        "Capture Fullscreen Directly" => pick(
+            lang,
+            "Fånga helskärm direkt",
+            "Optag fuld skærm direkte",
+            "Ta fullskjerm direkte",
+            "Kaappaa koko näyttö suoraan",
+        ),
+        "VeloShot — Capturing in {secs} s (click to cancel)" => pick(
+            lang,
+            "VeloShot — Fångar om {secs} s (klicka för att avbryta)",
+            "VeloShot — Optager om {secs} s (klik for at annullere)",
+            "VeloShot — Tar bilde om {secs} s (klikk for å avbryte)",
+            "VeloShot — Kaapataan {secs} s kuluttua (peruuta napsauttamalla)",
+        ),
+        "Cancel Countdown ({secs} s)" => pick(
+            lang,
+            "Avbryt nedräkning ({secs} s)",
+            "Annuller nedtælling ({secs} s)",
+            "Avbryt nedtelling ({secs} s)",
+            "Peruuta lähtölaskenta ({secs} s)",
+        ),
+        "{secs} s (Fullscreen)" => pick(
+            lang,
+            "{secs} s (Helskärm)",
+            "{secs} s (Fuld skærm)",
+            "{secs} s (Fullskjerm)",
+            "{secs} s (Koko näyttö)",
+        ),
+        "Delayed Capture" => pick(
+            lang,
+            "Fördröjd fångst",
+            "Forsinket optagelse",
+            "Forsinket opptak",
+            "Viivästetty kaappaus",
+        ),
+        "Capturing in {secs} s" => pick(
+            lang,
+            "Fångar om {secs} s",
+            "Optager om {secs} s",
+            "Tar bilde om {secs} s",
+            "Kaapataan {secs} s kuluttua",
+        ),
+        "Cancel" => pick(lang, "Avbryt", "Annuller", "Avbryt", "Peruuta"),
+        "Countdown — VeloShot" => pick(
+            lang,
+            "Nedräkning — VeloShot",
+            "Nedtælling — VeloShot",
+            "Nedtelling — VeloShot",
+            "Lähtölaskenta — VeloShot",
+        ),
+        "Delayed ({secs} s)" => pick(
+            lang,
+            "Fördröjd ({secs} s)",
+            "Forsinket ({secs} s)",
+            "Forsinket ({secs} s)",
+            "Viivästetty ({secs} s)",
+        ),
+        "Custom delay (sec)" => pick(
+            lang,
+            "Egen fördröjning (s)",
+            "Brugerdefineret forsinkelse (s)",
+            "Egendefinert forsinkelse (s)",
+            "Mukautettu viive (s)",
+        ),
+        "Region" => pick(lang, "Område", "Område", "Område", "Alue"),
+        "Fullscreen" => pick(lang, "Helskärm", "Fuld skærm", "Fullskjerm", "Koko näyttö"),
+        "After countdown" => pick(
+            lang,
+            "Efter nedräkning",
+            "Efter nedtælling",
+            "Etter nedtelling",
+            "Laskennan jälkeen",
+        ),
+        "Start delayed capture or configure timer" => pick(
+            lang,
+            "Starta fördröjd fångst eller ställ in timer",
+            "Start forsinket optagelse eller indstil timer",
+            "Start forsinket opptak eller still inn tidtaker",
+            "Aloita viivästetty kaappaus tai määritä ajastin",
+        ),
+        "Default Timer Delay (sec)" => pick(
+            lang,
+            "Standardfördröjning (s)",
+            "Standardforsinkelse (s)",
+            "Standardforsinkelse (s)",
+            "Oletusviive (s)",
+        ),
+        "Duration used for delayed capture in the main window &amp; overlay" => pick(
+            lang,
+            "Tid som används för fördröjd fångst i huvudfönster &amp; överlägg",
+            "Varighed brugt til forsinket optagelse i hovedvindue &amp; overlay",
+            "Tid brukt for forsinket opptak i hovedvindu &amp; overlegg",
+            "Viivästetyn kaappauksen kesto pääikkunassa &amp; peittokuvassa",
+        ),
+        "Delayed Capture Mode" => pick(
+            lang,
+            "Läge för fördröjd fångst",
+            "Tilstand for forsinket optagelse",
+            "Modus for forsinket opptak",
+            "Viivästetyn kaappauksen tila",
+        ),
+        "Choose whether delayed capture opens region selection or saves fullscreen immediately" => {
+            pick(
+                lang,
+                "Välj om fördröjd fångst öppnar områdesval eller sparar helskärm direkt",
+                "Vælg om forsinket optagelse åbner områdevalg eller gemmer fuld skærm med det samme",
+                "Velg om forsinket opptak åpner områdevalg eller lagrer fullskjerm umiddelbart",
+                "Valitse avaako viivästetty kaappaus aluevalinnan vai tallentaako se koko näytön heti",
+            )
+        }
+        "Text color for text & speech bubbles" => pick(
+            lang,
+            "Textfärg för text och pratbubblor",
+            "Tekstfarve til tekst og talebobler",
+            "Tekstfarge for tekst og snakkebobler",
+            "Tekstin väri tekstille ja puhekuplille",
+        ),
+        "Try again" => pick(
+            lang,
+            "Försök igen",
+            "Prøv igen",
+            "Prøv på nytt",
+            "Yritä uudelleen",
         ),
 
         _ => None,

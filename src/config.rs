@@ -265,6 +265,46 @@ impl EditorIconSize {
     }
 }
 
+/// Target capture workflow after a delayed capture countdown finishes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DelayedCaptureMode {
+    #[default]
+    RegionOverlay,
+    Fullscreen,
+}
+
+impl DelayedCaptureMode {
+    pub const ALL: [DelayedCaptureMode; 2] = [
+        DelayedCaptureMode::RegionOverlay,
+        DelayedCaptureMode::Fullscreen,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DelayedCaptureMode::RegionOverlay => tr(
+                "Bereich auswählen (1:1-Overlay)",
+                "Select Region (1:1 Overlay)",
+            ),
+            DelayedCaptureMode::Fullscreen => {
+                tr("Vollbild direkt aufnehmen", "Capture Fullscreen Directly")
+            }
+        }
+    }
+
+    pub fn from_index(idx: u32) -> Self {
+        Self::ALL.get(idx as usize).copied().unwrap_or_default()
+    }
+
+    pub fn to_index(self) -> u32 {
+        Self::ALL.iter().position(|&m| m == self).unwrap_or(0) as u32
+    }
+}
+
+pub fn default_custom_delay_secs() -> u64 {
+    5
+}
+
 /// Persistent user preferences for VeloShot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -281,6 +321,10 @@ pub struct AppConfig {
     pub filename_pattern: String,
     pub export_format: ExportFormat,
     pub editor_icon_size: EditorIconSize,
+    #[serde(default = "default_custom_delay_secs")]
+    pub custom_delay_secs: u64,
+    #[serde(default)]
+    pub delayed_capture_mode: DelayedCaptureMode,
     #[serde(default)]
     pub portal_shortcuts_configured: bool,
 }
@@ -303,6 +347,8 @@ impl Default for AppConfig {
             filename_pattern: default_filename_pattern(),
             export_format: ExportFormat::Png,
             editor_icon_size: EditorIconSize::Medium,
+            custom_delay_secs: default_custom_delay_secs(),
+            delayed_capture_mode: DelayedCaptureMode::RegionOverlay,
             portal_shortcuts_configured: false,
         }
     }
@@ -366,6 +412,7 @@ impl AppConfig {
         if self.filename_pattern.trim().is_empty() {
             self.filename_pattern = default_filename_pattern();
         }
+        self.custom_delay_secs = self.custom_delay_secs.clamp(1, 60);
     }
 
     /// Expands `filename_pattern` placeholders for an exported screenshot file.
@@ -450,6 +497,8 @@ mod tests {
             filename_pattern: "Snap_<year>-<month>-<day>".to_string(),
             export_format: ExportFormat::Jpg,
             editor_icon_size: EditorIconSize::Large,
+            custom_delay_secs: 120,
+            delayed_capture_mode: DelayedCaptureMode::Fullscreen,
             portal_shortcuts_configured: true,
         };
 
@@ -468,6 +517,8 @@ mod tests {
         assert_eq!(loaded.filename_pattern, "Snap_<year>-<month>-<day>");
         assert_eq!(loaded.export_format, ExportFormat::Jpg);
         assert_eq!(loaded.editor_icon_size, EditorIconSize::Large);
+        assert_eq!(loaded.custom_delay_secs, 60);
+        assert_eq!(loaded.delayed_capture_mode, DelayedCaptureMode::Fullscreen);
         assert!(loaded.portal_shortcuts_configured);
     }
 
@@ -477,6 +528,8 @@ mod tests {
         assert_eq!(def.language, Language::Auto);
         assert_eq!(def.export_format, ExportFormat::Png);
         assert_eq!(def.editor_icon_size, EditorIconSize::Medium);
+        assert_eq!(def.custom_delay_secs, 5);
+        assert_eq!(def.delayed_capture_mode, DelayedCaptureMode::RegionOverlay);
         assert!(def.effective_save_dir().ends_with("VeloShot"));
 
         for lang in Language::ALL {
@@ -493,6 +546,9 @@ mod tests {
         }
         for size in EditorIconSize::ALL {
             assert_eq!(EditorIconSize::from_index(size.to_index()), size);
+        }
+        for mode in DelayedCaptureMode::ALL {
+            assert_eq!(DelayedCaptureMode::from_index(mode.to_index()), mode);
         }
         assert!(EditorIconSize::Small.tool_px() < EditorIconSize::Medium.tool_px());
         assert!(EditorIconSize::Medium.tool_px() < EditorIconSize::Large.tool_px());
@@ -558,5 +614,10 @@ auto_copy_clipboard = true
         assert_eq!(loaded.max_history, 15);
         assert_eq!(loaded.export_format, ExportFormat::Png);
         assert_eq!(loaded.editor_icon_size, EditorIconSize::Medium);
+        assert_eq!(loaded.custom_delay_secs, 5);
+        assert_eq!(
+            loaded.delayed_capture_mode,
+            DelayedCaptureMode::RegionOverlay
+        );
     }
 }

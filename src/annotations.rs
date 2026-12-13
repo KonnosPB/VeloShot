@@ -97,6 +97,15 @@ impl Color {
         }
     }
 
+    pub fn palette_index(self) -> Option<usize> {
+        Self::PALETTE.iter().position(|(_, c)| {
+            (c.r - self.r).abs() < 0.05
+                && (c.g - self.g).abs() < 0.05
+                && (c.b - self.b).abs() < 0.05
+                && (c.a - self.a).abs() < 0.05
+        })
+    }
+
     pub fn preset_index(self) -> u32 {
         Self::FILL_PRESETS
             .iter()
@@ -446,6 +455,45 @@ impl Annotation {
         }
     }
 
+    /// Returns the primary color of this annotation if it is colorable.
+    pub fn current_color(&self) -> Option<Color> {
+        match self {
+            Annotation::Rectangle { color, .. }
+            | Annotation::Arrow { color, .. }
+            | Annotation::Ellipse { color, .. }
+            | Annotation::Highlighter { color, .. }
+            | Annotation::Freehand { color, .. }
+            | Annotation::StepBadge { color, .. }
+            | Annotation::Text { color, .. } => Some(*color),
+            Annotation::SpeechBubble { border, .. } => Some(*border),
+            Annotation::Blur { .. } | Annotation::Spotlight { .. } => None,
+        }
+    }
+
+    /// Returns the text color if this annotation is a `Text` or `SpeechBubble`.
+    pub fn current_text_color(&self) -> Option<Color> {
+        match self {
+            Annotation::Text { color, .. } => Some(*color),
+            Annotation::SpeechBubble { text_color, .. } => Some(*text_color),
+            _ => None,
+        }
+    }
+
+    /// Updates the text color of a `Text` or `SpeechBubble` annotation.
+    pub fn set_text_color(&mut self, new_color: Color) -> bool {
+        match self {
+            Annotation::Text { color, .. } => {
+                *color = new_color;
+                true
+            }
+            Annotation::SpeechBubble { text_color, .. } => {
+                *text_color = new_color;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Updates stroke width / font size / badge radius of the selected annotation.
     pub fn set_size(&mut self, size: f64) -> bool {
         match self {
@@ -521,8 +569,11 @@ impl Annotation {
             Annotation::SpeechBubble {
                 fill, text_color, ..
             } => {
+                let was_auto_contrast = *text_color == fill.contrast_text_color();
                 *fill = new_fill;
-                *text_color = new_fill.contrast_text_color();
+                if was_auto_contrast {
+                    *text_color = new_fill.contrast_text_color();
+                }
                 true
             }
             _ => false,
@@ -1451,11 +1502,15 @@ fn draw_single_annotation(
                 cr.set_source_rgba(fill.r, fill.g, fill.b, fill.a);
                 cr.fill()?;
             }
+            let luma = 0.299 * color.r + 0.587 * color.g + 0.114 * color.b;
+            let draw_shadow = fill.a < 0.05 || luma > 0.55;
             for (idx, line) in lines.iter().enumerate() {
                 let ly = *y + *font_size + idx as f64 * line_height;
-                cr.set_source_rgba(0.0, 0.0, 0.0, 0.55);
-                cr.move_to(*x + 1.5, ly + 1.5);
-                cr.show_text(line)?;
+                if draw_shadow {
+                    cr.set_source_rgba(0.0, 0.0, 0.0, 0.55);
+                    cr.move_to(*x + 1.5, ly + 1.5);
+                    cr.show_text(line)?;
+                }
                 cr.set_source_rgba(color.r, color.g, color.b, color.a);
                 cr.move_to(*x, ly);
                 cr.show_text(line)?;
@@ -1508,7 +1563,8 @@ fn draw_single_annotation(
                 let line_h = *font_size * 1.25;
                 let total_h = lines.len() as f64 * line_h;
                 let start_y = ny + ((bh - total_h) * 0.5).max(pad * 0.5) + *font_size * 0.88;
-                let draw_shadow = fill.a < 0.05 || (text_color.r > 0.7 && text_color.g > 0.7);
+                let luma = 0.299 * text_color.r + 0.587 * text_color.g + 0.114 * text_color.b;
+                let draw_shadow = fill.a < 0.05 || luma > 0.55;
                 for (idx, line) in lines.iter().enumerate() {
                     let ly = start_y + idx as f64 * line_h;
                     if ly > ny + bh - 4.0 {
@@ -1941,6 +1997,10 @@ mod tests {
         assert!(Color::FILL_PRESETS.iter().any(|(_, c)| *c == Color::PURPLE));
         assert!(Color::FILL_PRESETS.iter().any(|(_, c)| *c == Color::GRAY));
 
+        assert_eq!(Color::RED.palette_index(), Some(0));
+        assert_eq!(Color::BLACK.palette_index(), Some(8));
+        assert_eq!(Color::TRANSPARENT.palette_index(), None);
+
         let mut text = Annotation::Text {
             x: 10.0,
             y: 10.0,
@@ -1949,7 +2009,13 @@ mod tests {
             fill: Color::TRANSPARENT,
             font_size: 16.0,
         };
+        assert_eq!(text.current_color(), Some(Color::RED));
+        assert_eq!(text.current_text_color(), Some(Color::RED));
         assert!(text.set_color(Color::GREEN));
+        assert_eq!(text.current_text_color(), Some(Color::GREEN));
+        assert!(text.set_text_color(Color::BLUE));
+        assert_eq!(text.current_color(), Some(Color::BLUE));
+        assert_eq!(text.current_text_color(), Some(Color::BLUE));
         assert!(text.set_size(28.0));
         assert_eq!(text.current_size(), Some(28.0));
         assert!(text.set_fill(Color::PURPLE));
@@ -1967,6 +2033,9 @@ mod tests {
             fill: Color::PURPLE,
             line_width: 2.0,
         };
+        assert_eq!(rect.current_color(), Some(Color::BLACK));
+        assert_eq!(rect.current_text_color(), None);
+        assert!(!rect.set_text_color(Color::RED));
         assert_eq!(rect.current_fill(), Some(Color::PURPLE));
         let rect_base = RgbaImage::from_pixel(100, 80, Rgba([255, 255, 255, 255]));
         let rect_rendered = render_final_image(&rect_base, &[rect.clone()]).unwrap();
@@ -1982,7 +2051,10 @@ mod tests {
             h: 20.0,
             block_size: 12,
         };
+        assert_eq!(blur.current_color(), None);
+        assert_eq!(blur.current_text_color(), None);
         assert!(!blur.set_color(Color::BLUE));
+        assert!(!blur.set_text_color(Color::BLUE));
         assert!(!blur.set_fill(Color::YELLOW));
         assert!(blur.set_blur_block_size(24));
         assert_eq!(blur.current_blur_block_size(), Some(24));
@@ -2003,16 +2075,31 @@ mod tests {
             font_size: 14.0,
         };
         assert!(bubble.hit_test(158.0, 70.0));
+        assert_eq!(bubble.current_color(), Some(Color::BLUE));
+        assert_eq!(bubble.current_text_color(), Some(Color::WHITE));
         assert_eq!(bubble.current_fill(), Some(Color::TRANSPARENT));
         let rendered = render_final_image(&base, &[bubble.clone()]).unwrap();
         assert_eq!(rendered.dimensions(), (180, 140));
         assert_eq!(rendered.get_pixel(90, 70).0, [220, 220, 220, 255]);
 
+        // Auto-contrasted bubble updates text_color automatically when fill changes
         assert!(bubble.set_fill(Color::YELLOW));
         assert_eq!(bubble.current_fill(), Some(Color::YELLOW));
+        assert_eq!(bubble.current_text_color(), Some(Color::BLACK));
+
+        // Explicit custom text color is preserved across subsequent fill changes
+        assert!(bubble.set_text_color(Color::RED));
+        assert_eq!(bubble.current_text_color(), Some(Color::RED));
+        assert!(bubble.set_fill(Color::WHITE));
+        assert_eq!(bubble.current_text_color(), Some(Color::RED));
         assert_eq!(bubble.current_text(), Some(""));
-        assert!(bubble.set_text("Blase Neu".into()));
-        assert_eq!(bubble.current_text(), Some("Blase Neu"));
+        assert!(bubble.set_text("MMM".into()));
+        assert_eq!(bubble.current_text(), Some("MMM"));
+        let red_text_rendered = render_final_image(&base, &[bubble]).unwrap();
+        let has_red_text_px = red_text_rendered
+            .pixels()
+            .any(|p| p.0[0] > 180 && p.0[1] < 90 && p.0[2] < 90);
+        assert!(has_red_text_px);
         assert!(!blur.set_text("Nope".into()));
     }
 

@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 use gtk4::cairo;
 use image::ImageFormat;
-use ksni::menu::{MenuItem, StandardItem};
+use ksni::menu::{MenuItem, StandardItem, SubMenu};
 use ksni::{Icon, ToolTip, Tray, TrayMethods};
 
 use crate::annotations::{cairo_surface_to_rgba, draw_rounded_rect};
@@ -15,14 +15,38 @@ use crate::i18n::tr;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayCommand {
     Capture,
+    CaptureDelayed {
+        delay_secs: u64,
+        fullscreen: Option<bool>,
+    },
+    CancelCountdown,
     History,
     MainWindow,
     Settings,
     Quit,
 }
 
+/// Handle used by the UI thread to show or clear a live countdown badge in the tray icon.
+#[derive(Clone)]
+pub struct TrayController {
+    tx: async_channel::Sender<Option<u64>>,
+}
+
+impl TrayController {
+    pub fn noop() -> Self {
+        let (tx, rx) = async_channel::bounded(1);
+        drop(rx);
+        Self { tx }
+    }
+
+    pub fn set_countdown(&self, remaining_secs: Option<u64>) {
+        let _ = self.tx.try_send(remaining_secs);
+    }
+}
+
 struct SnapTray {
     tx: async_channel::Sender<TrayCommand>,
+    countdown_secs: Option<u64>,
 }
 
 impl SnapTray {
@@ -45,23 +69,43 @@ impl Tray for SnapTray {
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {
-        tray_icon_pixmaps()
+        if let Some(secs) = self.countdown_secs {
+            [22, 32, 48, 64]
+                .into_iter()
+                .map(|size| render_countdown_tray_icon(size, secs))
+                .collect()
+        } else {
+            tray_icon_pixmaps()
+        }
     }
 
     fn tool_tip(&self) -> ToolTip {
-        ToolTip {
-            title: "VeloShot".to_string(),
-            description: tr(
+        let description = if let Some(secs) = self.countdown_secs {
+            tr(
+                "VeloShot — Aufnahme in {secs} s (Klick zum Abbrechen)",
+                "VeloShot — Capturing in {secs} s (click to cancel)",
+            )
+            .replace("{secs}", &secs.to_string())
+        } else {
+            tr(
                 "Klick: Bereich aufnehmen • Rechtsklick: Karussell & Einstellungen",
                 "Click: Capture region • Right-click: Carousel & Settings",
             )
-            .to_string(),
+            .to_string()
+        };
+        ToolTip {
+            title: "VeloShot".to_string(),
+            description,
             ..Default::default()
         }
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
-        self.send(TrayCommand::Capture);
+        if self.countdown_secs.is_some() {
+            self.send(TrayCommand::CancelCountdown);
+        } else {
+            self.send(TrayCommand::Capture);
+        }
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
@@ -72,7 +116,60 @@ impl Tray for SnapTray {
         let tx_quit = self.tx.clone();
         let icons = tray_menu_icons();
 
-        vec![
+        let mut items: Vec<MenuItem<Self>> = Vec::new();
+        if let Some(secs) = self.countdown_secs {
+            let tx_cancel = self.tx.clone();
+            items.push(MenuItem::Standard(StandardItem {
+                label: tr(
+                    "Countdown abbrechen ({secs} s)",
+                    "Cancel Countdown ({secs} s)",
+                )
+                .replace("{secs}", &secs.to_string()),
+                icon_name: String::new(),
+                icon_data: icons.quit.clone(),
+                activate: Box::new(move |_| {
+                    let _ = tx_cancel.try_send(TrayCommand::CancelCountdown);
+                }),
+                ..Default::default()
+            }));
+            items.push(MenuItem::Separator);
+        }
+
+        let mut delayed_submenu: Vec<MenuItem<Self>> = Vec::new();
+        for secs in [3_u64, 5_u64, 10_u64] {
+            let tx_d = self.tx.clone();
+            delayed_submenu.push(MenuItem::Standard(StandardItem {
+                label: format!("{secs} s"),
+                icon_name: String::new(),
+                icon_data: icons.timer.clone(),
+                activate: Box::new(move |_| {
+                    let _ = tx_d.try_send(TrayCommand::CaptureDelayed {
+                        delay_secs: secs,
+                        fullscreen: None,
+                    });
+                }),
+                ..Default::default()
+            }));
+        }
+        delayed_submenu.push(MenuItem::Separator);
+        for secs in [3_u64, 5_u64, 10_u64] {
+            let tx_df = self.tx.clone();
+            delayed_submenu.push(MenuItem::Standard(StandardItem {
+                label: tr("{secs} s (Vollbild)", "{secs} s (Fullscreen)")
+                    .replace("{secs}", &secs.to_string()),
+                icon_name: String::new(),
+                icon_data: icons.timer.clone(),
+                activate: Box::new(move |_| {
+                    let _ = tx_df.try_send(TrayCommand::CaptureDelayed {
+                        delay_secs: secs,
+                        fullscreen: Some(true),
+                    });
+                }),
+                ..Default::default()
+            }));
+        }
+
+        items.extend([
             MenuItem::Standard(StandardItem {
                 label: tr("Bereich aufnehmen", "Capture Region").to_string(),
                 icon_name: String::new(),
@@ -80,6 +177,15 @@ impl Tray for SnapTray {
                 activate: Box::new(move |_| {
                     let _ = tx_cap.try_send(TrayCommand::Capture);
                 }),
+                ..Default::default()
+            }),
+            MenuItem::SubMenu(SubMenu {
+                label: tr("Verzögert aufnehmen", "Delayed Capture").to_string(),
+                enabled: true,
+                visible: true,
+                icon_name: String::new(),
+                icon_data: icons.timer.clone(),
+                submenu: delayed_submenu,
                 ..Default::default()
             }),
             MenuItem::Standard(StandardItem {
@@ -119,15 +225,21 @@ impl Tray for SnapTray {
                 }),
                 ..Default::default()
             }),
-        ]
+        ]);
+
+        items
     }
 }
 
 /// Spawns the StatusNotifierItem tray service in the background Tokio runtime.
-pub fn spawn_tray() -> async_channel::Receiver<TrayCommand> {
+pub fn spawn_tray() -> (async_channel::Receiver<TrayCommand>, TrayController) {
     let (tx, rx) = async_channel::unbounded();
+    let (update_tx, update_rx) = async_channel::unbounded::<Option<u64>>();
     crate::capture::tokio_runtime().spawn(async move {
-        let tray = SnapTray { tx };
+        let tray = SnapTray {
+            tx,
+            countdown_secs: None,
+        };
         let res = if crate::shortcuts::is_running_in_snap() {
             tray.disable_dbus_name(true).spawn().await
         } else {
@@ -135,16 +247,20 @@ pub fn spawn_tray() -> async_channel::Receiver<TrayCommand> {
         };
         match res {
             Ok(handle) => {
-                // Keep the tray handle alive for the lifetime of the daemon process.
-                std::future::pending::<()>().await;
-                drop(handle);
+                while let Ok(remaining) = update_rx.recv().await {
+                    let _ = handle
+                        .update(|tray: &mut SnapTray| {
+                            tray.countdown_secs = remaining;
+                        })
+                        .await;
+                }
             }
             Err(err) => {
                 eprintln!("Taskleisten-Symbol konnte nicht registriert werden: {err}");
             }
         }
     });
-    rx
+    (rx, TrayController { tx: update_tx })
 }
 
 /// Returns cached multi-size branded ARGB32 pixmaps (`22`, `32`, `48`, `64` px) for sharp panel rendering.
@@ -160,8 +276,8 @@ fn tray_icon_pixmaps() -> Vec<Icon> {
         .clone()
 }
 
-/// Renders the minimal 2-color VeloShot emblem (flat GNOME Blue rounded square + crisp white viewfinder corners).
-fn render_branded_tray_icon(size: i32) -> Icon {
+/// Renders a high-contrast countdown badge with bold centered digits for the GNOME top bar.
+fn render_countdown_tray_icon(size: i32, secs: u64) -> Icon {
     let s = size as f64;
     let mut surface =
         cairo::ImageSurface::create(cairo::Format::ARgb32, size, size).expect("cairo surface");
@@ -171,32 +287,27 @@ fn render_branded_tray_icon(size: i32) -> Icon {
         let _ = cr.paint();
         cr.set_operator(cairo::Operator::Over);
 
-        // Color 1: Flat GNOME Blue squircle badge (#3584e4)
+        // Warm coral/orange rounded squircle badge (#e05d38) for immediate visibility
         draw_rounded_rect(&cr, 0.0, 0.0, s, s, s * 0.22);
-        cr.set_source_rgba(0.208, 0.518, 0.894, 1.0);
+        cr.set_source_rgba(0.878, 0.365, 0.220, 1.0);
         let _ = cr.fill();
 
-        // Color 2: 4 bold pure-white viewfinder corner brackets (clean open center)
-        let p0 = s * 0.24;
-        let p1 = s * 0.76;
-        let arm = s * 0.17;
-        cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
-        cr.set_line_width((s * 0.125).max(2.4));
-        cr.set_line_cap(cairo::LineCap::Round);
-        cr.set_line_join(cairo::LineJoin::Round);
-        for (cx, cy, dx, dy) in [
-            (p0, p0, arm, arm),
-            (p1, p0, -arm, arm),
-            (p0, p1, arm, -arm),
-            (p1, p1, -arm, -arm),
-        ] {
-            cr.move_to(cx + dx, cy);
-            cr.line_to(cx, cy);
-            cr.line_to(cx, cy + dy);
-            let _ = cr.stroke();
+        let text = secs.to_string();
+        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+        let font_size = if text.len() >= 2 { s * 0.56 } else { s * 0.68 };
+        cr.set_font_size(font_size);
+        if let Ok(extents) = cr.text_extents(&text) {
+            let x = (s - extents.width()) * 0.5 - extents.x_bearing();
+            let y = (s - extents.height()) * 0.5 - extents.y_bearing();
+            cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+            cr.move_to(x, y);
+            let _ = cr.show_text(&text);
         }
     }
+    cairo_surface_to_tray_icon(&mut surface, size)
+}
 
+fn cairo_surface_to_tray_icon(surface: &mut cairo::ImageSurface, size: i32) -> Icon {
     surface.flush();
     let stride = surface.stride() as usize;
     let raw = surface.data().expect("cairo surface data");
@@ -240,8 +351,49 @@ fn render_branded_tray_icon(size: i32) -> Icon {
     }
 }
 
+/// Renders the minimal 2-color VeloShot emblem (flat GNOME Blue rounded square + crisp white viewfinder corners).
+fn render_branded_tray_icon(size: i32) -> Icon {
+    let s = size as f64;
+    let mut surface =
+        cairo::ImageSurface::create(cairo::Format::ARgb32, size, size).expect("cairo surface");
+    {
+        let cr = cairo::Context::new(&surface).expect("cairo context");
+        cr.set_operator(cairo::Operator::Clear);
+        let _ = cr.paint();
+        cr.set_operator(cairo::Operator::Over);
+
+        // Color 1: Flat GNOME Blue squircle badge (#3584e4)
+        draw_rounded_rect(&cr, 0.0, 0.0, s, s, s * 0.22);
+        cr.set_source_rgba(0.208, 0.518, 0.894, 1.0);
+        let _ = cr.fill();
+
+        // Color 2: 4 bold pure-white viewfinder corner brackets (clean open center)
+        let p0 = s * 0.24;
+        let p1 = s * 0.76;
+        let arm = s * 0.17;
+        cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+        cr.set_line_width((s * 0.125).max(2.4));
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.set_line_join(cairo::LineJoin::Round);
+        for (cx, cy, dx, dy) in [
+            (p0, p0, arm, arm),
+            (p1, p0, -arm, arm),
+            (p0, p1, arm, -arm),
+            (p1, p1, -arm, -arm),
+        ] {
+            cr.move_to(cx + dx, cy);
+            cr.line_to(cx, cy);
+            cr.line_to(cx, cy + dy);
+            let _ = cr.stroke();
+        }
+    }
+
+    cairo_surface_to_tray_icon(&mut surface, size)
+}
+
 struct TrayMenuIcons {
     capture: Vec<u8>,
+    timer: Vec<u8>,
     history: Vec<u8>,
     window: Vec<u8>,
     settings: Vec<u8>,
@@ -252,6 +404,7 @@ fn tray_menu_icons() -> &'static TrayMenuIcons {
     static CACHE: OnceLock<TrayMenuIcons> = OnceLock::new();
     CACHE.get_or_init(|| TrayMenuIcons {
         capture: render_png_menu_icon(draw_menu_capture),
+        timer: render_png_menu_icon(draw_menu_timer),
         history: render_png_menu_icon(draw_menu_history),
         window: render_png_menu_icon(draw_menu_window),
         settings: render_png_menu_icon(draw_menu_settings),
@@ -308,6 +461,28 @@ fn draw_menu_capture(cr: &cairo::Context) {
     let _ = cr.stroke();
     cr.move_to(8.5, 12.0);
     cr.line_to(15.5, 12.0);
+    let _ = cr.stroke();
+}
+
+fn draw_menu_timer(cr: &cairo::Context) {
+    cr.arc(12.0, 13.0, 7.6, 0.0, std::f64::consts::TAU);
+    cr.set_source_rgba(0.898, 0.627, 0.294, 0.20);
+    let _ = cr.fill_preserve();
+    cr.set_source_rgba(0.902, 0.922, 0.949, 0.92);
+    cr.set_line_width(1.65);
+    let _ = cr.stroke();
+
+    cr.set_source_rgba(0.898, 0.627, 0.294, 0.95);
+    cr.set_line_width(1.85);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.move_to(9.5, 3.2);
+    cr.line_to(14.5, 3.2);
+    let _ = cr.stroke();
+    cr.move_to(12.0, 13.0);
+    cr.line_to(12.0, 8.6);
+    let _ = cr.stroke();
+    cr.move_to(12.0, 13.0);
+    cr.line_to(15.2, 14.8);
     let _ = cr.stroke();
 }
 
@@ -443,10 +618,27 @@ mod tests {
     }
 
     #[test]
+    fn countdown_tray_icons_render_valid_argb_buffers() {
+        for secs in [3_u64, 10_u64] {
+            for expected in [22, 32, 48, 64] {
+                let icon = render_countdown_tray_icon(expected, secs);
+                assert_eq!(icon.width, expected);
+                assert_eq!(icon.height, expected);
+                assert_eq!(icon.data.len(), (expected * expected * 4) as usize);
+                assert_eq!(icon.data[0], 0);
+                let badge =
+                    (expected as usize / 6) * expected as usize * 4 + (expected as usize / 2) * 4;
+                assert_eq!(icon.data[badge], 255);
+            }
+        }
+    }
+
+    #[test]
     fn tray_menu_icons_are_valid_pngs() {
         let icons = tray_menu_icons();
         for png in [
             &icons.capture,
+            &icons.timer,
             &icons.history,
             &icons.window,
             &icons.settings,

@@ -7,19 +7,29 @@ pub mod main_window;
 pub mod overlay;
 pub mod preferences;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk4::{
-    CssProvider, STYLE_PROVIDER_PRIORITY_APPLICATION, gdk,
+    CssProvider, STYLE_PROVIDER_PRIORITY_APPLICATION, gdk, glib,
     prelude::{BoxExt, ButtonExt, GtkApplicationExt, GtkWindowExt, WidgetExt},
 };
 use libadwaita as adw;
 
 use crate::capture::CaptureError;
-use crate::config::{APP_ID, AfterCaptureAction, AppConfig};
+use crate::config::{APP_ID, AfterCaptureAction, AppConfig, DelayedCaptureMode};
 use crate::history::{HistoryItem, HistoryStore};
 use crate::i18n::tr;
+use crate::tray::TrayController;
+
+/// Active delayed-capture countdown state for cancellation from tray, IPC, Esc, or UI.
+pub struct ActiveCountdown {
+    cancelled: Rc<Cell<bool>>,
+    programmatic_close: Rc<Cell<bool>>,
+    window: Option<gtk4::Window>,
+}
+
+type OverlayCloseSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
 /// Shared runtime state passed across windows inside the single-instance GTK application.
 #[derive(Clone)]
@@ -27,6 +37,9 @@ pub struct AppState {
     pub app: adw::Application,
     pub config: Rc<RefCell<AppConfig>>,
     pub store: HistoryStore,
+    pub tray: Rc<RefCell<TrayController>>,
+    pub active_countdown: Rc<RefCell<Option<ActiveCountdown>>>,
+    pub active_overlay_close: OverlayCloseSlot,
 }
 
 impl AppState {
@@ -35,13 +48,27 @@ impl AppState {
             app,
             config: Rc::new(RefCell::new(AppConfig::load())),
             store: HistoryStore::new_default(),
+            tray: Rc::new(RefCell::new(TrayController::noop())),
+            active_countdown: Rc::new(RefCell::new(None)),
+            active_overlay_close: Rc::new(RefCell::new(None)),
         }
+    }
+
+    pub fn set_tray_controller(&self, ctrl: TrayController) {
+        *self.tray.borrow_mut() = ctrl;
     }
 
     pub fn reload_config(&self) {
         let cfg = AppConfig::load();
         crate::i18n::set_language(cfg.language);
         *self.config.borrow_mut() = cfg;
+    }
+}
+
+/// Closes any open fullscreen region overlay so new captures never stack behind a stale one.
+pub fn close_active_overlay(state: &AppState) {
+    if let Some(close_fn) = state.active_overlay_close.borrow_mut().take() {
+        close_fn();
     }
 }
 
@@ -253,11 +280,29 @@ pub fn install_css() {
             opacity: 0.0;
             transform: translateX(-18px);
         }
+        .countdown-pill {
+            background-color: rgba(20, 22, 28, 0.90);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            border-radius: 18px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.50);
+            color: #f3f4f6;
+            padding: 14px 20px;
+        }
+        .countdown-digits {
+            font-size: 32px;
+            font-weight: 800;
+            font-variant-numeric: tabular-nums;
+            color: #6ea8fe;
+        }
+        .countdown-subtitle {
+            font-size: 13px;
+            color: rgba(243, 244, 246, 0.85);
+        }
         "#,
     );
     for (idx, (_, color)) in crate::annotations::Color::PALETTE.iter().enumerate() {
         css.push_str(&format!(
-            "button.swatch-{idx} {{ background: rgb({},{},{}); }}\n",
+            ".swatch-chip.swatch-{idx}, button.swatch-{idx} {{ background: rgb({},{},{}); }}\n",
             (color.r * 255.0) as u8,
             (color.g * 255.0) as u8,
             (color.b * 255.0) as u8
@@ -318,12 +363,62 @@ pub fn plain_toast(message: &str) -> adw::Toast {
 
 const PERMISSION_WINDOW_NAME: &str = "veloshot-permission-window";
 
+fn restore_parent_or_main_window(state: &AppState, parent: Option<&gtk4::Window>) {
+    if let Some(win) = parent {
+        win.set_visible(true);
+    } else if state.app.active_window().is_none() {
+        main_window::open_main_window(state.clone());
+    }
+}
+
+fn show_permission_action_buttons(
+    action_slot: &gtk4::Box,
+    perm_win: &adw::Window,
+    state: &AppState,
+    parent_to_hide: &Option<gtk4::Window>,
+    on_retry: Rc<dyn Fn()>,
+) {
+    while let Some(child) = action_slot.first_child() {
+        action_slot.remove(&child);
+    }
+    let btn_box = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(8)
+        .halign(gtk4::Align::Center)
+        .build();
+
+    let retry_btn = gtk4::Button::builder()
+        .label(tr("Erneut versuchen", "Try again"))
+        .css_classes(["suggested-action", "pill"])
+        .build();
+    retry_btn.connect_clicked(move |_| {
+        on_retry();
+    });
+
+    let close_btn = gtk4::Button::builder()
+        .label(tr("Schließen", "Close"))
+        .css_classes(["pill"])
+        .build();
+    let perm_win_close = perm_win.clone();
+    let state_close = state.clone();
+    let parent_close = parent_to_hide.clone();
+    close_btn.connect_clicked(move |_| {
+        perm_win_close.close();
+        restore_parent_or_main_window(&state_close, parent_close.as_ref());
+    });
+
+    btn_box.append(&retry_btn);
+    btn_box.append(&close_btn);
+    action_slot.append(&btn_box);
+}
+
 /// Briefly focuses a small VeloShot window so GNOME Shell permits the portal's one-time
 /// screenshot permission dialog ("Only the focused app is allowed to show a system access dialog"),
 /// then closes it and takes a clean silent fullscreen capture.
 fn request_screenshot_permission_and_capture(
     state: AppState,
     parent_to_hide: Option<gtk4::Window>,
+    capture_fullscreen: bool,
 ) {
     if let Some(existing) = state
         .app
@@ -340,20 +435,31 @@ fn request_screenshot_permission_and_capture(
         .pixel_size(64)
         .margin_bottom(4)
         .build();
+    let ask_title = tr(
+        "Screenshot-Berechtigung erforderlich",
+        "Screenshot Permission Required",
+    );
+    let ask_desc = tr(
+        "Bitte im Systemdialog einmalig „Erlauben“ wählen, damit VeloShot Screenshots direkt aufnehmen kann.",
+        "Please choose \"Allow\" once in the system dialog so VeloShot can capture screenshots directly.",
+    );
+    let denied_title = tr(
+        "Screenshot-Berechtigung verweigert",
+        "Screenshot Permission Denied",
+    );
+    let denied_desc = tr(
+        "VeloShot darf derzeit keine Screenshots aufnehmen. Bitte in den GNOME-Einstellungen → Apps → VeloShot → Screenshots aktivieren und erneut versuchen.",
+        "VeloShot is currently not allowed to take screenshots. Please enable Screenshots in GNOME Settings → Apps → VeloShot and try again.",
+    );
+
     let title_lbl = gtk4::Label::builder()
-        .label(tr(
-            "Screenshot-Berechtigung erforderlich",
-            "Screenshot Permission Required",
-        ))
+        .label(ask_title)
         .css_classes(["title-2"])
         .wrap(true)
         .justify(gtk4::Justification::Center)
         .build();
     let desc_lbl = gtk4::Label::builder()
-        .label(tr(
-            "Bitte im Systemdialog einmalig „Erlauben“ wählen, damit VeloShot Screenshots direkt aufnehmen kann.",
-            "Please choose \"Allow\" once in the system dialog so VeloShot can capture screenshots directly.",
-        ))
+        .label(ask_desc)
         .css_classes(["dim-label"])
         .wrap(true)
         .max_width_chars(44)
@@ -409,78 +515,185 @@ fn request_screenshot_permission_and_capture(
     perm_win.add_controller(esc_ctrl);
     perm_win.present();
 
-    gtk4::glib::MainContext::default().spawn_local(async move {
-        // Give Wayland / GNOME Shell a brief moment to focus perm_win before requesting portal access
-        gtk4::glib::timeout_future(std::time::Duration::from_millis(220)).await;
-        let rx = crate::capture::spawn_capture_async();
-        let res = rx.recv().await;
+    type RetrySlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+    let attempt_fn: RetrySlot = Rc::new(RefCell::new(None));
+    {
+        let attempt_slot = Rc::clone(&attempt_fn);
+        let perm_win_ref = perm_win.clone();
+        let state_ref = state.clone();
+        let parent_ref = parent_to_hide.clone();
+        let title_ref = title_lbl.clone();
+        let desc_ref = desc_lbl.clone();
+        let slot_ref = action_slot.clone();
+        let run_attempt: Rc<dyn Fn()> = Rc::new(move || {
+            title_ref.set_label(ask_title);
+            desc_ref.set_label(ask_desc);
+            while let Some(child) = slot_ref.first_child() {
+                slot_ref.remove(&child);
+            }
+            slot_ref.append(&gtk4::Spinner::builder().spinning(true).build());
 
-        match res {
-            Ok(Ok(first_img)) => {
-                perm_win.close();
-                // Permission is now granted & stored; wait for perm_win to unmap and grab a clean frame
-                gtk4::glib::timeout_future(std::time::Duration::from_millis(160)).await;
-                let clean_rx = crate::capture::spawn_capture_async();
-                let img = match clean_rx.recv().await {
-                    Ok(Ok(clean)) => clean,
-                    _ => first_img,
-                };
-                overlay::open_region_overlay(state, img);
-            }
-            Ok(Err(CaptureError::PermissionRequired(msg))) => {
-                crate::logging::log_warn("Aufnahme", &msg);
-                title_lbl.set_label(tr(
-                    "Screenshot-Berechtigung verweigert",
-                    "Screenshot Permission Denied",
-                ));
-                desc_lbl.set_label(tr(
-                    "VeloShot darf derzeit keine Screenshots aufnehmen. Bitte in den GNOME-Einstellungen → Apps → VeloShot → Screenshots aktivieren und erneut versuchen.",
-                    "VeloShot is currently not allowed to take screenshots. Please enable Screenshots in GNOME Settings → Apps → VeloShot and try again.",
-                ));
-                while let Some(child) = action_slot.first_child() {
-                    action_slot.remove(&child);
-                }
-                let close_btn = gtk4::Button::builder()
-                    .label(tr("Schließen", "Close"))
-                    .halign(gtk4::Align::Center)
-                    .css_classes(["suggested-action", "pill"])
-                    .build();
-                let perm_win_close = perm_win.clone();
-                let parent_restore = parent_to_hide.clone();
-                close_btn.connect_clicked(move |_| {
-                    perm_win_close.close();
-                    if let Some(win) = &parent_restore {
-                        win.set_visible(true);
+            let perm_win_async = perm_win_ref.clone();
+            let state_async = state_ref.clone();
+            let parent_async = parent_ref.clone();
+            let title_async = title_ref.clone();
+            let desc_async = desc_ref.clone();
+            let slot_async = slot_ref.clone();
+            let attempt_retry = Rc::clone(&attempt_slot);
+
+            gtk4::glib::MainContext::default().spawn_local(async move {
+                let identifier = ashpd::WindowIdentifier::from_native(&perm_win_async).await;
+                let res = crate::capture::run_with_tokio(
+                    crate::capture::capture_fullscreen_with_identifier_async(identifier),
+                )
+                .await;
+
+                match res {
+                    Ok(first_img) => {
+                        perm_win_async.close();
+                        // Permission is now granted & stored; wait for perm_win to unmap and grab a clean frame
+                        gtk4::glib::timeout_future(std::time::Duration::from_millis(160)).await;
+                        let clean_rx = crate::capture::spawn_capture_async();
+                        let img = match clean_rx.recv().await {
+                            Ok(Ok(clean)) => clean,
+                            _ => first_img,
+                        };
+                        if capture_fullscreen {
+                            handle_captured_region(state_async, img);
+                        } else {
+                            overlay::open_region_overlay(state_async, img);
+                        }
                     }
-                });
-                action_slot.append(&close_btn);
-                perm_win.present();
-            }
-            Ok(Err(CaptureError::Cancelled)) => {
-                perm_win.close();
-                if let Some(win) = &parent_to_hide {
-                    win.set_visible(true);
+                    Err(CaptureError::Cancelled) => {
+                        perm_win_async.close();
+                        if let Some(win) = &parent_async {
+                            win.set_visible(true);
+                        }
+                    }
+                    Err(err) => {
+                        crate::logging::log_warn("Aufnahme", &err.to_string());
+                        title_async.set_label(denied_title);
+                        desc_async.set_label(denied_desc);
+                        if let Some(retry_cb) = attempt_retry.borrow().as_ref().map(Rc::clone) {
+                            show_permission_action_buttons(
+                                &slot_async,
+                                &perm_win_async,
+                                &state_async,
+                                &parent_async,
+                                retry_cb,
+                            );
+                        }
+                        perm_win_async.present();
+                    }
                 }
+            });
+        });
+        *attempt_fn.borrow_mut() = Some(run_attempt);
+    }
+
+    let perm_win_wait = perm_win.clone();
+    let attempt_start = Rc::clone(&attempt_fn);
+    gtk4::glib::MainContext::default().spawn_local(async move {
+        for _ in 0..30 {
+            if perm_win_wait.is_active() || !perm_win_wait.is_visible() {
+                break;
             }
-            Ok(Err(err)) => {
-                perm_win.close();
-                if let Some(win) = &parent_to_hide {
-                    win.set_visible(true);
-                }
-                crate::logging::log_warn("Aufnahme", &err.to_string());
+            gtk4::glib::timeout_future(std::time::Duration::from_millis(50)).await;
+        }
+        if !perm_win_wait.is_visible() {
+            return;
+        }
+        if perm_win_wait.is_active() {
+            if let Some(start_cb) = attempt_start.borrow().as_ref() {
+                start_cb();
             }
-            Err(_) => {
-                perm_win.close();
-                if let Some(win) = &parent_to_hide {
-                    win.set_visible(true);
-                }
+        } else {
+            crate::logging::log_warn(
+                "Aufnahme",
+                "Permission window did not receive compositor focus within 1500ms; waiting for user click",
+            );
+            title_lbl.set_label(ask_title);
+            desc_lbl.set_label(ask_desc);
+            if let Some(retry_cb) = attempt_start.borrow().as_ref().map(Rc::clone) {
+                show_permission_action_buttons(
+                    &action_slot,
+                    &perm_win_wait,
+                    &state,
+                    &parent_to_hide,
+                    retry_cb,
+                );
             }
         }
     });
 }
 
+/// Cancels any active delayed-capture countdown, hides its pill, and clears the tray badge.
+pub fn cancel_active_countdown(state: &AppState) {
+    if let Some(active) = state.active_countdown.borrow_mut().take() {
+        active.cancelled.set(true);
+        active.programmatic_close.set(true);
+        if let Some(win) = active.window {
+            win.close();
+        }
+    }
+    state.tray.borrow().set_countdown(None);
+}
+
+async fn execute_portal_capture_and_route(
+    state: AppState,
+    parent_to_hide: Option<gtk4::Window>,
+    capture_fullscreen: bool,
+    activation_token: Option<String>,
+) {
+    let rx = crate::capture::spawn_capture_async();
+    let result = rx.recv().await;
+    match result {
+        Ok(Ok(full_img)) => {
+            if capture_fullscreen {
+                handle_captured_region(state, full_img);
+            } else {
+                overlay::open_region_overlay_with_token(state, full_img, activation_token);
+            }
+        }
+        Ok(Err(CaptureError::PermissionRequired(msg))) => {
+            crate::logging::log_warn(
+                "Aufnahme",
+                &format!(
+                    "Initial silent capture rejected ({msg}); opening focused permission window"
+                ),
+            );
+            request_screenshot_permission_and_capture(state, parent_to_hide, capture_fullscreen);
+        }
+        Ok(Err(CaptureError::Cancelled)) => {
+            if let Some(win) = &parent_to_hide {
+                win.set_visible(true);
+            }
+        }
+        Ok(Err(err)) => {
+            crate::logging::log_warn("Aufnahme", &err.to_string());
+            restore_parent_or_main_window(&state, parent_to_hide.as_ref());
+        }
+        Err(_) => {
+            crate::logging::log_warn("Aufnahme", "Capture worker channel closed unexpectedly");
+            restore_parent_or_main_window(&state, parent_to_hide.as_ref());
+        }
+    }
+}
+
 /// Starts an interactive capture flow and executes the configured post-capture action.
 pub fn trigger_capture_flow(state: AppState, parent_to_hide: Option<gtk4::Window>) {
+    trigger_capture_flow_with_token(state, parent_to_hide, None);
+}
+
+/// Starts an interactive capture flow, optionally preserving a Wayland activation token
+/// so the resulting overlay window is raised cleanly above active windows.
+pub fn trigger_capture_flow_with_token(
+    state: AppState,
+    parent_to_hide: Option<gtk4::Window>,
+    activation_token: Option<String>,
+) {
+    cancel_active_countdown(&state);
+    close_active_overlay(&state);
     if let Some(win) = &parent_to_hide {
         win.set_visible(false);
     }
@@ -490,61 +703,189 @@ pub fn trigger_capture_flow(state: AppState, parent_to_hide: Option<gtk4::Window
         if parent_to_hide.is_some() {
             gtk4::glib::timeout_future(std::time::Duration::from_millis(120)).await;
         }
-        let rx = crate::capture::spawn_capture_async();
-        let result = rx.recv().await;
-        match result {
-            Ok(Ok(full_img)) => {
-                overlay::open_region_overlay(state, full_img);
-            }
-            Ok(Err(CaptureError::PermissionRequired(_))) => {
-                request_screenshot_permission_and_capture(state, parent_to_hide);
-            }
-            Ok(Err(CaptureError::Cancelled)) => {
-                if let Some(win) = &parent_to_hide {
-                    win.set_visible(true);
-                }
-            }
-            Ok(Err(err)) => {
-                if let Some(win) = &parent_to_hide {
-                    win.set_visible(true);
-                }
-                crate::logging::log_warn("Aufnahme", &err.to_string());
-            }
-            Err(_) => {
-                if let Some(win) = &parent_to_hide {
-                    win.set_visible(true);
-                }
-            }
-        }
+        execute_portal_capture_and_route(state, parent_to_hide, false, activation_token).await;
     });
 }
 
 /// Starts an interactive portal capture (used for Wayland window selection).
 pub fn trigger_interactive_capture(state: AppState) {
-    let rx = crate::capture::spawn_interactive_capture_async();
     gtk4::glib::MainContext::default().spawn_local(async move {
+        let identifier = if let Some(win) = state.app.active_window() {
+            ashpd::WindowIdentifier::from_native(&win).await
+        } else {
+            None
+        };
         gtk4::glib::timeout_future(std::time::Duration::from_millis(120)).await;
-        match rx.recv().await {
-            Ok(Ok(img)) => handle_captured_region(state, img),
-            Ok(Err(err)) => eprintln!("Fenster-Aufnahme abgebrochen/fehlgeschlagen: {err}"),
-            Err(_) => {}
+        match crate::capture::run_with_tokio(
+            crate::capture::capture_interactive_with_identifier_async(identifier),
+        )
+        .await
+        {
+            Ok(img) => handle_captured_region(state, img),
+            Err(err) => {
+                crate::logging::log_warn("Fenster-Aufnahme", &err.to_string());
+                eprintln!("Fenster-Aufnahme abgebrochen/fehlgeschlagen: {err}");
+            }
         }
     });
 }
 
-/// Waits `delay_secs` seconds and then opens the interactive region overlay.
-pub fn trigger_delayed_capture(state: AppState, delay_secs: u64) {
-    let rx = crate::capture::spawn_delayed_capture_async(delay_secs);
-    gtk4::glib::MainContext::default().spawn_local(async move {
-        match rx.recv().await {
-            Ok(Ok(full_img)) => overlay::open_region_overlay(state, full_img),
-            Ok(Err(CaptureError::PermissionRequired(_))) => {
-                request_screenshot_permission_and_capture(state, None);
+/// Runs a live, cancelable countdown (`delay_secs`) with tray badge + floating pill, then captures.
+pub fn trigger_delayed_capture(
+    state: AppState,
+    delay_secs: u64,
+    parent_to_hide: Option<gtk4::Window>,
+    fullscreen_override: Option<bool>,
+) {
+    cancel_active_countdown(&state);
+    if let Some(win) = &parent_to_hide {
+        win.set_visible(false);
+    }
+
+    let capture_fullscreen = fullscreen_override.unwrap_or_else(|| {
+        state.config.borrow().delayed_capture_mode == DelayedCaptureMode::Fullscreen
+    });
+
+    if delay_secs == 0 {
+        gtk4::glib::MainContext::default().spawn_local(async move {
+            if parent_to_hide.is_some() {
+                gtk4::glib::timeout_future(std::time::Duration::from_millis(120)).await;
             }
-            Ok(Err(CaptureError::Cancelled)) => {}
-            Ok(Err(err)) => crate::logging::log_warn("Verzögerte Aufnahme", &err.to_string()),
-            Err(_) => {}
+            execute_portal_capture_and_route(state, parent_to_hide, capture_fullscreen, None).await;
+        });
+        return;
+    }
+
+    let cancelled = Rc::new(Cell::new(false));
+    let programmatic_close = Rc::new(Cell::new(false));
+
+    let digits_lbl = gtk4::Label::builder()
+        .label(delay_secs.to_string())
+        .css_classes(["countdown-digits"])
+        .width_chars(2)
+        .xalign(0.5)
+        .build();
+    let sub_lbl = gtk4::Label::builder()
+        .label(
+            tr("Aufnahme in {secs} s", "Capturing in {secs} s")
+                .replace("{secs}", &delay_secs.to_string()),
+        )
+        .css_classes(["countdown-subtitle"])
+        .xalign(0.0)
+        .build();
+
+    let text_col = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(2)
+        .valign(gtk4::Align::Center)
+        .build();
+    text_col.append(&sub_lbl);
+
+    let cancel_btn = gtk4::Button::builder()
+        .label(tr("Abbrechen", "Cancel"))
+        .css_classes(["destructive-action", "pill"])
+        .valign(gtk4::Align::Center)
+        .build();
+
+    let pill = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(14)
+        .valign(gtk4::Align::Center)
+        .css_classes(["countdown-pill"])
+        .build();
+    pill.append(&icons::icon_image("jas-timer", 28));
+    pill.append(&digits_lbl);
+    pill.append(&text_col);
+    pill.append(&cancel_btn);
+
+    let countdown_win = gtk4::Window::builder()
+        .application(&state.app)
+        .title(tr("Countdown — VeloShot", "Countdown — VeloShot"))
+        .decorated(false)
+        .resizable(false)
+        .css_classes(["overlay-window"])
+        .child(&pill)
+        .build();
+
+    let state_btn = state.clone();
+    cancel_btn.connect_clicked(move |_| {
+        cancel_active_countdown(&state_btn);
+    });
+
+    let esc_ctrl = gtk4::EventControllerKey::new();
+    let state_esc = state.clone();
+    esc_ctrl.connect_key_pressed(move |_, key, _, _| {
+        if key == gdk::Key::Escape {
+            cancel_active_countdown(&state_esc);
+            return glib::Propagation::Stop;
         }
+        glib::Propagation::Proceed
+    });
+    countdown_win.add_controller(esc_ctrl);
+
+    let cancel_close = Rc::clone(&cancelled);
+    let prog_close = Rc::clone(&programmatic_close);
+    let state_close = state.clone();
+    countdown_win.connect_close_request(move |_| {
+        if !prog_close.get() {
+            cancel_close.set(true);
+            state_close.tray.borrow().set_countdown(None);
+            state_close.active_countdown.borrow_mut().take();
+        }
+        glib::Propagation::Proceed
+    });
+
+    *state.active_countdown.borrow_mut() = Some(ActiveCountdown {
+        cancelled: Rc::clone(&cancelled),
+        programmatic_close: Rc::clone(&programmatic_close),
+        window: Some(countdown_win.clone()),
+    });
+
+    // Present once at start — never re-focus on ticks so menus/hover states remain undisturbed.
+    countdown_win.present();
+
+    gtk4::glib::MainContext::default().spawn_local(async move {
+        for remaining in (1..=delay_secs).rev() {
+            if cancelled.get() {
+                break;
+            }
+            digits_lbl.set_text(&remaining.to_string());
+            sub_lbl.set_text(
+                &tr("Aufnahme in {secs} s", "Capturing in {secs} s")
+                    .replace("{secs}", &remaining.to_string()),
+            );
+            state.tray.borrow().set_countdown(Some(remaining));
+
+            for _ in 0..10 {
+                if cancelled.get() {
+                    break;
+                }
+                gtk4::glib::timeout_future(std::time::Duration::from_millis(100)).await;
+            }
+        }
+
+        state.tray.borrow().set_countdown(None);
+        state.active_countdown.borrow_mut().take();
+        programmatic_close.set(true);
+        countdown_win.close();
+
+        if cancelled.get() {
+            if let Some(win) = &parent_to_hide {
+                win.set_visible(true);
+            }
+            return;
+        }
+
+        // Allow GNOME Mutter to unmap the countdown pill cleanly before capturing.
+        gtk4::glib::timeout_future(std::time::Duration::from_millis(180)).await;
+        if cancelled.get() {
+            if let Some(win) = &parent_to_hide {
+                win.set_visible(true);
+            }
+            return;
+        }
+
+        execute_portal_capture_and_route(state, parent_to_hide, capture_fullscreen, None).await;
     });
 }
 

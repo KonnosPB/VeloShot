@@ -1,6 +1,6 @@
 name: veloshot
 base: core24
-version: "0.2.0"
+version: "0.2.3"
 summary: Fast Ubuntu Wayland screenshot tool with live loupe, carousel & editor
 description: |
   VeloShot is a fast, native screenshot tool for Ubuntu Wayland (GNOME) written
@@ -18,6 +18,7 @@ icon: data/icons/hicolor/scalable/apps/io.github.konnospb.VeloShot.svg
 apps:
   veloshot:
     command: bin/veloshot
+    desktop: usr/share/applications/io.github.konnospb.VeloShot.desktop
     extensions: [gnome]
     common-id: io.github.konnospb.VeloShot
     plugs:
@@ -57,6 +58,8 @@ parts:
     override-build: |
       craftctl default
       install -Dm644 data/io.github.konnospb.VeloShot.desktop \
+        "$CRAFT_PART_INSTALL/usr/share/applications/io.github.konnospb.VeloShot.desktop"
+      sed -i 's|^Icon=io\.github\.konnospb\.VeloShot$|Icon=${SNAP}/meta/gui/icon.svg|' \
         "$CRAFT_PART_INSTALL/usr/share/applications/io.github.konnospb.VeloShot.desktop"
       install -Dm644 data/io.github.konnospb.VeloShot.metainfo.xml \
         "$CRAFT_PART_INSTALL/usr/share/metainfo/io.github.konnospb.VeloShot.metainfo.xml"

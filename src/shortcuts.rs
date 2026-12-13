@@ -22,6 +22,10 @@ use crate::i18n::tr;
 const GNOME_SCHEMA: &str = "org.gnome.settings-daemon.plugins.media-keys";
 const GNOME_KEY: &str = "custom-keybindings";
 const GNOME_SHELL_KEYBINDINGS: &str = "org.gnome.shell.keybindings";
+const GNOME_GLOBAL_SHORTCUTS_APPS_KEY: &str =
+    "/org/gnome/settings-daemon/global-shortcuts/applications";
+const GNOME_GLOBAL_SHORTCUTS_DCONF_DIR: &str =
+    "/org/gnome/settings-daemon/global-shortcuts/io.github.konnospb.VeloShot/";
 const GNOME_GLOBAL_SHORTCUTS_DCONF_KEY: &str =
     "/org/gnome/settings-daemon/global-shortcuts/io.github.konnospb.VeloShot/shortcuts";
 const PATH_CAPTURE: &str =
@@ -120,6 +124,15 @@ fn is_veloshot_snap(
         return false;
     }
     current_exe.is_some_and(|exe| exe.starts_with(snap_dir))
+}
+
+fn prefers_native_desktop_shortcuts_for(in_snap: bool, env: DesktopEnv) -> bool {
+    !in_snap && matches!(env, DesktopEnv::Gnome | DesktopEnv::Xfce | DesktopEnv::Sway)
+}
+
+/// Returns `true` when VeloShot should manage shortcuts directly via desktop settings rather than the XDG portal.
+pub fn prefers_native_desktop_shortcuts() -> bool {
+    prefers_native_desktop_shortcuts_for(is_running_in_snap(), detect_desktop_env())
 }
 
 /// Returns `true` only when VeloShot itself is running inside its Snap package.
@@ -260,11 +273,14 @@ pub enum PortalShortcutEvent {
     History,
 }
 
+type PortalBindReply = (Result<String>, Option<ashpd::WindowIdentifier>);
+
 enum PortalShortcutRequest {
     Bind {
         capture_binding: String,
         history_binding: String,
-        reply: async_channel::Sender<Result<String>>,
+        identifier: Option<ashpd::WindowIdentifier>,
+        reply: async_channel::Sender<PortalBindReply>,
     },
 }
 
@@ -405,6 +421,59 @@ fn session_matches_handle(
 
 type ShortcutsChangedStream<'a> =
     std::pin::Pin<Box<dyn Stream<Item = ShortcutsChanged> + Send + 'a>>;
+type SessionClosedStream<'a> = std::pin::Pin<Box<dyn Stream<Item = ()> + Send + 'a>>;
+
+enum PortalLoopAction {
+    Exit,
+    SettleRebind,
+    ReconnectAfterClose,
+    InteractiveBind {
+        capture_binding: String,
+        history_binding: String,
+        identifier: Option<ashpd::WindowIdentifier>,
+        reply: async_channel::Sender<PortalBindReply>,
+    },
+}
+
+async fn execute_interactive_bind<'a>(
+    portal: &GlobalShortcuts<'a>,
+    capture_binding: &str,
+    history_binding: &str,
+    identifier: Option<ashpd::WindowIdentifier>,
+    startup_rebind: &mut Vec<NewShortcut>,
+) -> (Option<Session<'a, GlobalShortcuts<'a>>>, PortalBindReply) {
+    let new_session = match portal.create_session().await {
+        Ok(s) => s,
+        Err(err) => return (None, (Err(err.into()), identifier)),
+    };
+    let new_shortcuts = build_xdg_shortcuts(capture_binding, history_binding);
+    let res = match portal
+        .bind_shortcuts(&new_session, &new_shortcuts, identifier.as_ref())
+        .await
+    {
+        Ok(req) => match req.response() {
+            Ok(bound) => {
+                update_cached_portal_triggers(bound.shortcuts());
+                if !bound.shortcuts().is_empty() {
+                    persist_portal_shortcuts_configured();
+                    *startup_rebind = build_xdg_shortcuts(capture_binding, history_binding);
+                }
+                if !is_running_in_snap() && detect_desktop_env() == DesktopEnv::Gnome {
+                    let _ = remove_gnome_custom_bindings_only();
+                }
+                Ok(format_bound_shortcuts_summary(&bound))
+            }
+            Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => Ok(tr(
+                "Portal-Einrichtung abgebrochen",
+                "Portal shortcut setup cancelled",
+            )
+            .to_string()),
+            Err(err) => Err(err.into()),
+        },
+        Err(err) => Err(err.into()),
+    };
+    (Some(new_session), (res, identifier))
+}
 
 async fn next_shortcuts_changed(
     stream: &mut Option<ShortcutsChangedStream<'_>>,
@@ -416,6 +485,42 @@ async fn next_shortcuts_changed(
     }
     *stream = None;
     std::future::pending().await
+}
+
+async fn next_session_closed(stream: &mut Option<SessionClosedStream<'_>>) {
+    if let Some(s) = stream.as_mut()
+        && s.next().await.is_some()
+    {
+        return;
+    }
+    *stream = None;
+    std::future::pending::<()>().await;
+}
+
+async fn sleep_until_optional(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(t) => tokio::time::sleep_until(t).await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+fn migrate_host_gnome_portal_to_native_if_needed() {
+    if is_running_in_snap() || detect_desktop_env() != DesktopEnv::Gnome {
+        return;
+    }
+    ensure_gnome_shortcut_commands_current();
+    let mut cfg = crate::config::AppConfig::load();
+    let had_portal = cfg.portal_shortcuts_configured
+        || gnome_saved_portal_shortcut_ids().is_some_and(|ids| !ids.is_empty());
+    if is_gnome_default_print_disabled() && !is_gnome_print_redirect_active() && had_portal {
+        let _ = apply_gnome_shortcuts(&cfg.capture_shortcut, &cfg.history_shortcut);
+    } else if had_portal {
+        clear_gnome_portal_shortcuts_entry();
+    }
+    if had_portal && cfg.portal_shortcuts_configured {
+        cfg.portal_shortcuts_configured = false;
+        let _ = cfg.save();
+    }
 }
 
 fn format_bound_shortcuts_summary(
@@ -442,9 +547,16 @@ fn format_bound_shortcuts_summary(
     }
 }
 
-/// Starts the background XDG `GlobalShortcuts` listener and host-portal app registration.
+/// Starts the background XDG `GlobalShortcuts` listener (or host GNOME migration) and app registration.
 pub fn spawn_portal_shortcuts() -> async_channel::Receiver<PortalShortcutEvent> {
     let (event_tx, event_rx) = async_channel::unbounded();
+    if prefers_native_desktop_shortcuts() {
+        crate::capture::tokio_runtime().spawn(async move {
+            migrate_host_gnome_portal_to_native_if_needed();
+        });
+        return event_rx;
+    }
+
     let (cmd_tx, cmd_rx) = async_channel::unbounded();
     let _ = PORTAL_CMD_TX.set(cmd_tx);
 
@@ -452,7 +564,7 @@ pub fn spawn_portal_shortcuts() -> async_channel::Receiver<PortalShortcutEvent> 
         const STARTUP_RETRY_DELAYS_MS: [u64; 5] = [500, 1000, 2000, 4000, 6000];
 
         let cfg = crate::config::AppConfig::load();
-        let startup_rebind = match gnome_saved_portal_shortcut_ids() {
+        let mut startup_rebind = match gnome_saved_portal_shortcut_ids() {
             Some(ids) => {
                 build_xdg_shortcuts_for_ids(&cfg.capture_shortcut, &cfg.history_shortcut, &ids)
             }
@@ -466,6 +578,7 @@ pub fn spawn_portal_shortcuts() -> async_channel::Receiver<PortalShortcutEvent> 
         let mut session = None;
         let mut activated_stream = None;
         let mut shortcuts_changed_stream: Option<ShortcutsChangedStream<'_>> = None;
+        let mut did_startup_bind = false;
 
         for attempt in 0..=STARTUP_RETRY_DELAYS_MS.len() {
             if attempt > 0 {
@@ -473,7 +586,9 @@ pub fn spawn_portal_shortcuts() -> async_channel::Receiver<PortalShortcutEvent> 
                     .await;
             }
 
-            if let Ok(app_id) = crate::config::APP_ID.parse() {
+            if !is_running_in_snap()
+                && let Ok(app_id) = crate::config::APP_ID.parse()
+            {
                 let _ = ashpd::register_host_app(app_id).await;
             }
 
@@ -496,7 +611,7 @@ pub fn spawn_portal_shortcuts() -> async_channel::Receiver<PortalShortcutEvent> 
             PORTAL_AVAILABLE.store(true, Ordering::Relaxed);
 
             // In GNOME 50, ListShortcuts only reports shortcuts bound in the current session
-            // (always empty after login/reboot) and GrabAccelerators only runs after BindShortcuts.
+            // and GrabAccelerators can return action_id=0 silently if called before gnome-shell settles.
             let mut ready = false;
             if !startup_rebind.is_empty() {
                 if let Ok(bind_req) = p.bind_shortcuts(&sess, &startup_rebind, None).await {
@@ -505,6 +620,7 @@ pub fn spawn_portal_shortcuts() -> async_channel::Receiver<PortalShortcutEvent> 
                             update_cached_portal_triggers(bound.shortcuts());
                             if !bound.shortcuts().is_empty() {
                                 persist_portal_shortcuts_configured();
+                                did_startup_bind = true;
                             }
                             ready = true;
                         }
@@ -535,87 +651,156 @@ pub fn spawn_portal_shortcuts() -> async_channel::Receiver<PortalShortcutEvent> 
         }
 
         let (Some(portal), Some(activated_stream)) = (portal, activated_stream) else {
-            while let Ok(PortalShortcutRequest::Bind { reply, .. }) = cmd_rx.recv().await {
+            while let Ok(PortalShortcutRequest::Bind {
+                identifier, reply, ..
+            }) = cmd_rx.recv().await
+            {
                 let _ = reply
-                    .send(Err(anyhow!(tr(
-                        "Wayland-Portal für globale Tastenkürzel auf diesem Desktop nicht verfügbar",
-                        "Wayland GlobalShortcuts portal is not available on this desktop",
-                    ))))
+                    .send((
+                        Err(anyhow!(tr(
+                            "Wayland-Portal für globale Tastenkürzel auf diesem Desktop nicht verfügbar",
+                            "Wayland GlobalShortcuts portal is not available on this desktop",
+                        ))),
+                        identifier,
+                    ))
                     .await;
             }
             return;
         };
 
         let mut activated = std::pin::pin!(activated_stream);
+        let mut settle_rebind_deadline =
+            did_startup_bind.then(|| tokio::time::Instant::now() + Duration::from_secs(10));
 
         loop {
-            tokio::select! {
-                Some(ev) = activated.next() => {
-                    if session_matches_handle(session.as_ref(), ev.session_handle().as_str()) {
-                        match ev.shortcut_id() {
-                            "capture" => {
-                                let _ = event_tx.try_send(PortalShortcutEvent::Capture);
-                            }
-                            "history" => {
-                                let _ = event_tx.try_send(PortalShortcutEvent::History);
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                changed = next_shortcuts_changed(&mut shortcuts_changed_stream) => {
-                    if session_matches_handle(session.as_ref(), changed.session_handle().as_str()) {
-                        update_cached_portal_triggers(changed.shortcuts());
-                    }
-                }
-                msg = cmd_rx.recv() => {
-                    let Ok(PortalShortcutRequest::Bind {
+            let Some(active_sess) = session.take() else {
+                match cmd_rx.recv().await {
+                    Ok(PortalShortcutRequest::Bind {
                         capture_binding,
                         history_binding,
+                        identifier,
                         reply,
-                    }) = msg else {
-                        break;
-                    };
-                    if let Some(old) = session.take() {
-                        let _ = old.close().await;
+                    }) => {
+                        settle_rebind_deadline = None;
+                        let (new_sess, out) = execute_interactive_bind(
+                            &portal,
+                            &capture_binding,
+                            &history_binding,
+                            identifier,
+                            &mut startup_rebind,
+                        )
+                        .await;
+                        session = new_sess;
+                        let _ = reply.send(out).await;
                     }
-                    let new_session = match portal.create_session().await {
-                        Ok(s) => s,
-                        Err(err) => {
-                            let _ = reply.send(Err(err.into())).await;
-                            continue;
+                    Err(_) => break,
+                }
+                continue;
+            };
+
+            let mut closed_stream: Option<SessionClosedStream<'_>> = active_sess
+                .receive_closed()
+                .await
+                .ok()
+                .map(|s| Box::pin(s) as SessionClosedStream<'_>);
+
+            let action = loop {
+                tokio::select! {
+                    Some(ev) = activated.next() => {
+                        if session_matches_handle(Some(&active_sess), ev.session_handle().as_str()) {
+                            match ev.shortcut_id() {
+                                "capture" => {
+                                    let _ = event_tx.try_send(PortalShortcutEvent::Capture);
+                                }
+                                "history" => {
+                                    let _ = event_tx.try_send(PortalShortcutEvent::History);
+                                }
+                                _ => {}
+                            }
                         }
-                    };
-                    let new_shortcuts = build_xdg_shortcuts(&capture_binding, &history_binding);
-                    let res = match portal
-                        .bind_shortcuts(&new_session, &new_shortcuts, None)
-                        .await
+                    }
+                    changed = next_shortcuts_changed(&mut shortcuts_changed_stream) => {
+                        if session_matches_handle(Some(&active_sess), changed.session_handle().as_str()) {
+                            update_cached_portal_triggers(changed.shortcuts());
+                        }
+                    }
+                    _ = next_session_closed(&mut closed_stream) => {
+                        break PortalLoopAction::ReconnectAfterClose;
+                    }
+                    _ = sleep_until_optional(settle_rebind_deadline) => {
+                        break PortalLoopAction::SettleRebind;
+                    }
+                    msg = cmd_rx.recv() => {
+                        let Ok(PortalShortcutRequest::Bind {
+                            capture_binding,
+                            history_binding,
+                            identifier,
+                            reply,
+                        }) = msg else {
+                            break PortalLoopAction::Exit;
+                        };
+                        break PortalLoopAction::InteractiveBind {
+                            capture_binding,
+                            history_binding,
+                            identifier,
+                            reply,
+                        };
+                    }
+                }
+            };
+
+            drop(closed_stream);
+            let _ = active_sess.close().await;
+
+            match action {
+                PortalLoopAction::Exit => break,
+                PortalLoopAction::SettleRebind => {
+                    settle_rebind_deadline = None;
+                    if !startup_rebind.is_empty()
+                        && let Ok(new_sess) = portal.create_session().await
                     {
-                        Ok(req) => match req.response() {
-                            Ok(bound) => {
-                                update_cached_portal_triggers(bound.shortcuts());
-                                if !bound.shortcuts().is_empty() {
-                                    persist_portal_shortcuts_configured();
-                                }
-                                if !is_running_in_snap() && detect_desktop_env() == DesktopEnv::Gnome
-                                {
-                                    let _ = remove_gnome_custom_bindings_only();
-                                }
-                                Ok(format_bound_shortcuts_summary(&bound))
-                            }
-                            Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => {
-                                Ok(tr(
-                                    "Portal-Einrichtung abgebrochen",
-                                    "Portal shortcut setup cancelled",
-                                )
-                                .to_string())
-                            }
-                            Err(err) => Err(err.into()),
-                        },
-                        Err(err) => Err(err.into()),
-                    };
-                    session = Some(new_session);
-                    let _ = reply.send(res).await;
+                        if let Ok(req) = portal
+                            .bind_shortcuts(&new_sess, &startup_rebind, None)
+                            .await
+                            && let Ok(bound) = req.response()
+                        {
+                            update_cached_portal_triggers(bound.shortcuts());
+                        }
+                        session = Some(new_sess);
+                    }
+                }
+                PortalLoopAction::ReconnectAfterClose => {
+                    settle_rebind_deadline = None;
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    if let Ok(new_sess) = portal.create_session().await {
+                        if !startup_rebind.is_empty()
+                            && let Ok(req) = portal
+                                .bind_shortcuts(&new_sess, &startup_rebind, None)
+                                .await
+                            && let Ok(bound) = req.response()
+                        {
+                            update_cached_portal_triggers(bound.shortcuts());
+                        }
+                        session = Some(new_sess);
+                    }
+                }
+                PortalLoopAction::InteractiveBind {
+                    capture_binding,
+                    history_binding,
+                    identifier,
+                    reply,
+                } => {
+                    settle_rebind_deadline = None;
+                    let (new_sess, out) = execute_interactive_bind(
+                        &portal,
+                        &capture_binding,
+                        &history_binding,
+                        identifier,
+                        &mut startup_rebind,
+                    )
+                    .await;
+                    session = new_sess;
+                    let _ = reply.send(out).await;
                 }
             }
         }
@@ -628,19 +813,24 @@ pub fn spawn_portal_shortcuts() -> async_channel::Receiver<PortalShortcutEvent> 
 pub fn request_portal_shortcut_bind(
     capture_binding: &str,
     history_binding: &str,
-) -> async_channel::Receiver<Result<String>> {
+    identifier: Option<ashpd::WindowIdentifier>,
+) -> async_channel::Receiver<PortalBindReply> {
     let (reply_tx, reply_rx) = async_channel::bounded(1);
     if let Some(tx) = PORTAL_CMD_TX.get() {
         let _ = tx.try_send(PortalShortcutRequest::Bind {
             capture_binding: capture_binding.to_string(),
             history_binding: history_binding.to_string(),
-            reply: reply_tx.clone(),
+            identifier,
+            reply: reply_tx,
         });
     } else {
-        let _ = reply_tx.try_send(Err(anyhow!(tr(
-            "Wayland-Portal für globale Tastenkürzel auf diesem Desktop nicht verfügbar",
-            "Wayland GlobalShortcuts portal is not available on this desktop",
-        ))));
+        let _ = reply_tx.try_send((
+            Err(anyhow!(tr(
+                "Wayland-Portal für globale Tastenkürzel auf diesem Desktop nicht verfügbar",
+                "Wayland GlobalShortcuts portal is not available on this desktop",
+            ))),
+            identifier,
+        ));
     }
     reply_rx
 }
@@ -769,11 +959,101 @@ fn saved_summary(label: &str, capture_binding: &str, history_binding: &str) -> S
 // GNOME (`gsettings`)
 // ---------------------------------------------------------------------------
 
+/// Removes VeloShot's `GlobalShortcuts` portal entry from GNOME `dconf` so it never collides with native `gsd-media-keys`.
+fn remove_portal_app_id(apps: &[String], app_id: &str) -> Vec<String> {
+    apps.iter()
+        .filter(|id| id.as_str() != app_id)
+        .cloned()
+        .collect()
+}
+
+fn clear_gnome_portal_shortcuts_entry() {
+    if is_running_in_snap() || detect_desktop_env() != DesktopEnv::Gnome {
+        return;
+    }
+    if let Ok(out) = Command::new("dconf")
+        .args(["read", GNOME_GLOBAL_SHORTCUTS_APPS_KEY])
+        .output()
+        && out.status.success()
+    {
+        let existing = parse_gsettings_str_array(&String::from_utf8_lossy(&out.stdout));
+        let remaining = remove_portal_app_id(&existing, crate::config::APP_ID);
+        if remaining.len() != existing.len() {
+            let formatted = format_gsettings_str_array(&remaining);
+            let _ = Command::new("dconf")
+                .args(["write", GNOME_GLOBAL_SHORTCUTS_APPS_KEY, &formatted])
+                .output();
+        }
+    }
+    let _ = Command::new("dconf")
+        .args(["reset", "-f", GNOME_GLOBAL_SHORTCUTS_DCONF_DIR])
+        .output();
+}
+
+fn command_needs_exe_update(existing_cmd: &str, expected_exe: &str, subcommand: &str) -> bool {
+    let cleaned = existing_cmd
+        .trim()
+        .trim_matches('\'')
+        .trim_matches('"')
+        .trim();
+    if cleaned.is_empty() {
+        return true;
+    }
+    cleaned != format!("{expected_exe} {subcommand}")
+}
+
+fn read_gsettings_string(schema: &str, key: &str) -> Option<String> {
+    let out = Command::new("gsettings")
+        .args(["get", schema, key])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .trim_matches('\'')
+            .trim_matches('"')
+            .to_string(),
+    )
+}
+
+/// Ensures registered GNOME custom keybinding commands point at the active VeloShot binary,
+/// preserving the user's configured bindings and labels.
+fn ensure_gnome_shortcut_commands_current() {
+    if is_running_in_snap() || detect_desktop_env() != DesktopEnv::Gnome {
+        return;
+    }
+    if !is_gnome_print_redirect_active() {
+        return;
+    }
+    let Ok(exe) = current_exe_str() else {
+        return;
+    };
+    let Ok(paths) = read_gsettings_array(GNOME_SCHEMA, GNOME_KEY) else {
+        return;
+    };
+    for (path, subcmd) in [(PATH_CAPTURE, "capture"), (PATH_HISTORY, "history")] {
+        if !paths.iter().any(|p| p == path) {
+            continue;
+        }
+        let rel_schema = format!("{GNOME_SCHEMA}.custom-keybinding:{path}");
+        let existing = read_gsettings_string(&rel_schema, "command").unwrap_or_default();
+        if command_needs_exe_update(&existing, &exe, subcmd) {
+            let expected = format!("{exe} {subcmd}");
+            let _ = run_gsettings(&["set", &rel_schema, "command", &expected]);
+        }
+    }
+}
+
 /// Registers or updates GNOME custom keybindings for capture and carousel history.
 pub fn apply_gnome_shortcuts(capture_binding: &str, history_binding: &str) -> Result<String> {
     if is_running_in_snap() {
         return Ok(snap_shortcut_notice(DesktopEnv::Gnome));
     }
+
+    clear_gnome_portal_shortcuts_entry();
 
     let exe = current_exe_str()?;
     let mut paths = read_gsettings_array(GNOME_SCHEMA, GNOME_KEY)?;
@@ -1445,5 +1725,64 @@ mod tests {
             "/org/freedesktop/portal/desktop/session/1_42/other"
         ));
         assert!(!session_path_eq(&42_u32, "42"));
+    }
+
+    #[test]
+    fn remove_portal_app_id_and_native_preference_checks() {
+        let apps = vec![
+            "com.example.Other".to_string(),
+            crate::config::APP_ID.to_string(),
+            "org.example.Two".to_string(),
+        ];
+        assert_eq!(
+            remove_portal_app_id(&apps, crate::config::APP_ID),
+            vec!["com.example.Other", "org.example.Two"]
+        );
+        assert!(
+            remove_portal_app_id(&[crate::config::APP_ID.to_string()], crate::config::APP_ID)
+                .is_empty()
+        );
+
+        assert!(prefers_native_desktop_shortcuts_for(
+            false,
+            DesktopEnv::Gnome
+        ));
+        assert!(prefers_native_desktop_shortcuts_for(
+            false,
+            DesktopEnv::Xfce
+        ));
+        assert!(prefers_native_desktop_shortcuts_for(
+            false,
+            DesktopEnv::Sway
+        ));
+        assert!(!prefers_native_desktop_shortcuts_for(
+            false,
+            DesktopEnv::Kde
+        ));
+        assert!(!prefers_native_desktop_shortcuts_for(
+            false,
+            DesktopEnv::Other
+        ));
+        assert!(!prefers_native_desktop_shortcuts_for(
+            true,
+            DesktopEnv::Gnome
+        ));
+
+        assert!(command_needs_exe_update("", "/usr/bin/veloshot", "capture"));
+        assert!(command_needs_exe_update(
+            "'/tmp/old/veloshot capture'",
+            "/usr/bin/veloshot",
+            "capture"
+        ));
+        assert!(!command_needs_exe_update(
+            "'/usr/bin/veloshot capture'",
+            "/usr/bin/veloshot",
+            "capture"
+        ));
+        assert!(!command_needs_exe_update(
+            "/usr/bin/veloshot history",
+            "/usr/bin/veloshot",
+            "history"
+        ));
     }
 }
