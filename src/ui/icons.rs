@@ -302,8 +302,31 @@ pub const UI_ICONS: &[(&str, &str)] = &[
     (
         "jas-apply",
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-  <circle cx="12" cy="12" r="8.6" fill="#ffffff" fill-opacity="0.18" stroke="#ffffff" stroke-opacity="0.82" stroke-width="1.6"/>
+  <circle cx="12" cy="12" r="8.6" fill="#58c49a" fill-opacity="0.24" stroke="#58c49a" stroke-width="1.75"/>
   <path d="M8.3 12.2L10.9 14.8L15.9 9.4" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>"##,
+    ),
+    (
+        "jas-zoom-in",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <circle cx="10.8" cy="10.8" r="6.4" fill="#6ea8fe" fill-opacity="0.18" stroke="#e6ebf2" stroke-width="1.75"/>
+  <path d="M15.6 15.6L20 20" stroke="#e6ebf2" stroke-width="1.9" stroke-linecap="round"/>
+  <path d="M10.8 8.2V13.4M8.2 10.8H13.4" stroke="#6ea8fe" stroke-width="1.9" stroke-linecap="round"/>
+</svg>"##,
+    ),
+    (
+        "jas-zoom-out",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <circle cx="10.8" cy="10.8" r="6.4" fill="#6ea8fe" fill-opacity="0.18" stroke="#e6ebf2" stroke-width="1.75"/>
+  <path d="M15.6 15.6L20 20" stroke="#e6ebf2" stroke-width="1.9" stroke-linecap="round"/>
+  <path d="M8.2 10.8H13.4" stroke="#6ea8fe" stroke-width="1.9" stroke-linecap="round"/>
+</svg>"##,
+    ),
+    (
+        "jas-close",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="8.6" fill="#e06c75" fill-opacity="0.14" stroke="#e6ebf2" stroke-opacity="0.35" stroke-width="1.4"/>
+  <path d="M8.8 8.8L15.2 15.2M15.2 8.8L8.8 15.2" stroke="#e6ebf2" stroke-width="1.9" stroke-linecap="round"/>
 </svg>"##,
     ),
 ];
@@ -361,7 +384,7 @@ mod tests {
 
     #[test]
     fn all_ui_icons_are_valid_full_color_24x24_svgs() {
-        assert_eq!(UI_ICONS.len(), 33);
+        assert_eq!(UI_ICONS.len(), 36);
         for (name, svg) in UI_ICONS {
             assert!(
                 !name.ends_with("-symbolic"),

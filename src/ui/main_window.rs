@@ -8,7 +8,9 @@ use libadwaita as adw;
 
 use crate::config::{APP_ID, DelayedCaptureMode};
 use crate::i18n::tr;
-use crate::ui::{AppState, carousel, preferences, trigger_capture_flow, trigger_delayed_capture};
+use crate::ui::{
+    AppState, carousel, icons, preferences, trigger_capture_flow, trigger_delayed_capture,
+};
 
 fn format_delayed_label(secs: u64) -> String {
     tr("Verzögert ({secs} s)", "Delayed ({secs} s)").replace("{secs}", &secs.to_string())
@@ -17,8 +19,10 @@ fn format_delayed_label(secs: u64) -> String {
 /// Opens (or focuses) the main application window.
 pub fn open_main_window(state: AppState) {
     let header = adw::HeaderBar::new();
+    header.add_css_class("editor-headerbar");
     let prefs_btn = gtk4::Button::builder()
-        .icon_name("emblem-system-symbolic")
+        .child(&icons::icon_image("jas-settings", 20))
+        .css_classes(["editor-bar-btn", "tool-size-medium"])
         .tooltip_text(tr("Einstellungen", "Preferences"))
         .build();
     header.pack_end(&prefs_btn);

@@ -294,12 +294,13 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
     let tool_size_cls = icon_size.css_class();
     let sidebar_pad = match icon_size {
         crate::config::EditorIconSize::Small => 4,
-        crate::config::EditorIconSize::Medium => 8,
-        crate::config::EditorIconSize::Large => 10,
+        crate::config::EditorIconSize::Medium => 5,
+        crate::config::EditorIconSize::Large => 6,
     };
 
     // --- HeaderBar: Undo/Redo, Title, Copy/Export/Apply ---
     let header = adw::HeaderBar::new();
+    header.add_css_class("editor-headerbar");
 
     let undo_btn = gtk4::Button::builder()
         .child(&icons::icon_image("jas-undo", hdr_px))
@@ -315,7 +316,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         .build();
     let hist_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
-        .css_classes(["linked"])
+        .spacing(4)
         .build();
     hist_box.append(&undo_btn);
     hist_box.append(&redo_btn);
@@ -343,7 +344,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
             "Übernehmen — in Historie speichern & kopieren",
             "Apply — save to history & copy",
         ))
-        .css_classes(["suggested-action", "editor-bar-btn", tool_size_cls])
+        .css_classes(["editor-bar-btn", "editor-bar-apply", tool_size_cls])
         .build();
     let copy_btn = gtk4::Button::builder()
         .child(&icons::icon_image("jas-copy", hdr_px))
@@ -396,7 +397,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
 
     let select_btn = gtk4::ToggleButton::builder()
         .child(&icons::icon_image("jas-select", tool_px))
-        .css_classes(["tool-icon-btn", tool_size_cls])
+        .css_classes(["flat", "tool-icon-btn", tool_size_cls])
         .tooltip_text(tr(
             "Objekte anklicken, verschieben & mit Entf löschen (V)",
             "Select, move & delete objects with Del (V)",
@@ -404,20 +405,20 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         .build();
     let rect_btn = gtk4::ToggleButton::builder()
         .child(&icons::icon_image("jas-rect", tool_px))
-        .css_classes(["tool-icon-btn", tool_size_cls])
+        .css_classes(["flat", "tool-icon-btn", tool_size_cls])
         .active(true)
         .group(&select_btn)
         .tooltip_text(tr("Rechteck zeichnen (1)", "Draw rectangle (1)"))
         .build();
     let arrow_btn = gtk4::ToggleButton::builder()
         .child(&icons::icon_image("jas-arrow", tool_px))
-        .css_classes(["tool-icon-btn", tool_size_cls])
+        .css_classes(["flat", "tool-icon-btn", tool_size_cls])
         .group(&select_btn)
         .tooltip_text(tr("Pfeil ziehen (2)", "Draw arrow (2)"))
         .build();
     let ellipse_btn = gtk4::ToggleButton::builder()
         .child(&icons::icon_image("jas-ellipse", tool_px))
-        .css_classes(["tool-icon-btn", tool_size_cls])
+        .css_classes(["flat", "tool-icon-btn", tool_size_cls])
         .group(&select_btn)
         .tooltip_text(tr(
             "Kreis / Ellipse ziehen (3)",
@@ -426,7 +427,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         .build();
     let marker_btn = gtk4::ToggleButton::builder()
         .child(&icons::icon_image("jas-marker", tool_px))
-        .css_classes(["tool-icon-btn", tool_size_cls])
+        .css_classes(["flat", "tool-icon-btn", tool_size_cls])
         .group(&select_btn)
         .tooltip_text(tr(
             "Halbtransparenter Textmarker (4)",
@@ -435,13 +436,13 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         .build();
     let pen_btn = gtk4::ToggleButton::builder()
         .child(&icons::icon_image("jas-pen", tool_px))
-        .css_classes(["tool-icon-btn", tool_size_cls])
+        .css_classes(["flat", "tool-icon-btn", tool_size_cls])
         .group(&select_btn)
         .tooltip_text(tr("Freihand zeichnen (5)", "Freehand drawing (5)"))
         .build();
     let step_btn = gtk4::ToggleButton::builder()
         .child(&icons::icon_image("jas-step", tool_px))
-        .css_classes(["tool-icon-btn", tool_size_cls])
+        .css_classes(["flat", "tool-icon-btn", tool_size_cls])
         .group(&select_btn)
         .tooltip_text(tr(
             "Nummerierte Schritte per Klick setzen (6)",
@@ -450,13 +451,13 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         .build();
     let text_btn = gtk4::ToggleButton::builder()
         .child(&icons::icon_image("jas-text", tool_px))
-        .css_classes(["tool-icon-btn", tool_size_cls])
+        .css_classes(["flat", "tool-icon-btn", tool_size_cls])
         .group(&select_btn)
         .tooltip_text(tr("Text platzieren (7)", "Place text (7)"))
         .build();
     let bubble_btn = gtk4::ToggleButton::builder()
         .child(&icons::icon_image("jas-bubble", tool_px))
-        .css_classes(["tool-icon-btn", tool_size_cls])
+        .css_classes(["flat", "tool-icon-btn", tool_size_cls])
         .group(&select_btn)
         .tooltip_text(tr(
             "Sprechblase ziehen & beschriften (8)",
@@ -465,7 +466,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         .build();
     let blur_btn = gtk4::ToggleButton::builder()
         .child(&icons::icon_image("jas-blur", tool_px))
-        .css_classes(["tool-icon-btn", tool_size_cls])
+        .css_classes(["flat", "tool-icon-btn", tool_size_cls])
         .group(&select_btn)
         .tooltip_text(tr(
             "Bereich verpixeln / unkenntlich machen (9)",
@@ -474,7 +475,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         .build();
     let spotlight_btn = gtk4::ToggleButton::builder()
         .child(&icons::icon_image("jas-spotlight", tool_px))
-        .css_classes(["tool-icon-btn", tool_size_cls])
+        .css_classes(["flat", "tool-icon-btn", tool_size_cls])
         .group(&select_btn)
         .tooltip_text(tr(
             "Umgebung abdunkeln & Bereich hervorheben (0)",
@@ -483,25 +484,31 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         .build();
     let crop_btn = gtk4::ToggleButton::builder()
         .child(&icons::icon_image("jas-crop", tool_px))
-        .css_classes(["tool-icon-btn", tool_size_cls])
+        .css_classes(["flat", "tool-icon-btn", tool_size_cls])
         .group(&select_btn)
         .tooltip_text(tr("Bild zuschneiden (C)", "Crop image (C)"))
         .build();
 
-    for btn in [
-        &select_btn,
-        &rect_btn,
-        &arrow_btn,
-        &ellipse_btn,
-        &marker_btn,
-        &pen_btn,
-        &step_btn,
-        &text_btn,
-        &bubble_btn,
-        &blur_btn,
-        &spotlight_btn,
-        &crop_btn,
-    ] {
+    let make_sidebar_sep = || {
+        gtk4::Separator::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .margin_top(3)
+            .margin_bottom(3)
+            .margin_start(4)
+            .margin_end(4)
+            .css_classes(["editor-sidebar-sep"])
+            .build()
+    };
+
+    for btn in [&select_btn, &rect_btn, &arrow_btn, &ellipse_btn] {
+        tool_group.append(btn);
+    }
+    tool_group.append(&make_sidebar_sep());
+    for btn in [&marker_btn, &pen_btn, &step_btn, &text_btn, &bubble_btn] {
+        tool_group.append(btn);
+    }
+    tool_group.append(&make_sidebar_sep());
+    for btn in [&blur_btn, &spotlight_btn, &crop_btn] {
         tool_group.append(btn);
     }
     tool_scroller.set_child(Some(&tool_group));
@@ -538,6 +545,11 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         .content_height(img_h)
         .halign(gtk4::Align::Center)
         .valign(gtk4::Align::Center)
+        .margin_top(20)
+        .margin_bottom(20)
+        .margin_start(20)
+        .margin_end(20)
+        .css_classes(["editor-canvas-stage"])
         .can_focus(true)
         .focusable(true)
         .build();
@@ -828,7 +840,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         .css_classes(["linked"])
         .build();
     let zoom_out_btn = gtk4::Button::builder()
-        .icon_name("zoom-out-symbolic")
+        .child(&icons::icon_image("jas-zoom-out", 18))
         .tooltip_text(tr("Herauszoomen", "Zoom out"))
         .build();
     let zoom_reset_btn = gtk4::Button::builder()
@@ -836,7 +848,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         .tooltip_text(tr("Zoom auf 100% zurücksetzen", "Reset zoom to 100%"))
         .build();
     let zoom_in_btn = gtk4::Button::builder()
-        .icon_name("zoom-in-symbolic")
+        .child(&icons::icon_image("jas-zoom-in", 18))
         .tooltip_text(tr("Hineinzoomen", "Zoom in"))
         .build();
     zoom_box.append(&zoom_out_btn);
@@ -2015,14 +2027,25 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         }
     });
 
+    let copy_flash_gen = Rc::new(Cell::new(0_u64));
     let do_copy = Rc::new({
         let render_current = Rc::clone(&render_current);
         let toast_overlay = toast_overlay.clone();
+        let copy_btn_flash = copy_btn.clone();
+        let copy_flash_gen = Rc::clone(&copy_flash_gen);
         move || match render_current().and_then(|img| copy_rgba_to_clipboard(&img)) {
-            Ok(()) => toast_overlay.add_toast(plain_toast(tr(
-                "Bearbeitetes Bild kopiert",
-                "Edited image copied",
-            ))),
+            Ok(()) => {
+                crate::ui::flash_copy_feedback(
+                    &copy_btn_flash,
+                    &copy_flash_gen,
+                    "jas-copy",
+                    hdr_px,
+                );
+                toast_overlay.add_toast(plain_toast(tr(
+                    "Bearbeitetes Bild kopiert",
+                    "Edited image copied",
+                )));
+            }
             Err(err) => {
                 toast_overlay.add_toast(plain_toast(&format!("{}: {err}", tr("Fehler", "Error"))))
             }

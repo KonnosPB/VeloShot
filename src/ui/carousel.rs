@@ -18,6 +18,8 @@ use crate::ui::{AppState, editor, icons, plain_toast, preferences, trigger_captu
 struct CarouselState {
     items: Vec<HistoryItem>,
     selected: usize,
+    hovered_index: Option<usize>,
+    hover_lifts: HashMap<usize, f64>,
     visual_index: f64,
     visual_velocity: f64,
     last_frame_us: Option<i64>,
@@ -32,6 +34,8 @@ impl CarouselState {
         Self {
             items,
             selected: 0,
+            hovered_index: None,
+            hover_lifts: HashMap::new(),
             visual_index: 0.0,
             visual_velocity: 0.0,
             last_frame_us: None,
@@ -186,9 +190,9 @@ pub fn open_carousel(state: AppState) {
     meta_box.append(&counter_lbl);
 
     let close_btn = gtk4::Button::builder()
-        .icon_name("window-close-symbolic")
+        .child(&icons::icon_image("jas-close", 24))
         .tooltip_text(tr("Schließen (Esc)", "Close (Esc)"))
-        .css_classes(["flat", "circular"])
+        .css_classes(["carousel-action-btn", "carousel-close-btn"])
         .valign(gtk4::Align::Center)
         .build();
     let win_close_btn = window.clone();
@@ -221,7 +225,7 @@ pub fn open_carousel(state: AppState) {
         } else {
             gtk4::Orientation::Horizontal
         })
-        .spacing(6)
+        .spacing(8)
         .halign(gtk4::Align::Center)
         .valign(gtk4::Align::Center)
         .margin_start(12)
@@ -230,47 +234,47 @@ pub fn open_carousel(state: AppState) {
 
     let row_primary = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
-        .spacing(6)
+        .spacing(8)
         .halign(gtk4::Align::Center)
         .build();
     let row_secondary = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
-        .spacing(6)
+        .spacing(8)
         .halign(gtk4::Align::Center)
         .build();
 
     let copy_btn = gtk4::Button::builder()
-        .child(&icons::icon_image("jas-copy", 24))
+        .child(&icons::icon_image("jas-copy", 30))
         .tooltip_text(tr(
             "In Zwischenablage kopieren (Enter / Ctrl+C)",
             "Copy to clipboard (Enter / Ctrl+C)",
         ))
-        .css_classes(["suggested-action", "tool-icon-btn"])
+        .css_classes(["carousel-action-btn", "carousel-action-primary"])
         .build();
     let edit_btn = gtk4::Button::builder()
-        .child(&icons::icon_image("jas-edit", 24))
+        .child(&icons::icon_image("jas-edit", 30))
         .tooltip_text(tr("Im Editor öffnen (E)", "Open in editor (E)"))
-        .css_classes(["tool-icon-btn"])
+        .css_classes(["carousel-action-btn"])
         .build();
     let save_btn = gtk4::Button::builder()
-        .child(&icons::icon_image("jas-save", 24))
+        .child(&icons::icon_image("jas-save", 30))
         .tooltip_text(tr("Speichern unter… (Ctrl+S)", "Save as… (Ctrl+S)"))
-        .css_classes(["tool-icon-btn"])
+        .css_classes(["carousel-action-btn"])
         .build();
     let del_btn = gtk4::Button::builder()
-        .child(&icons::icon_image("jas-delete", 24))
+        .child(&icons::icon_image("jas-delete", 30))
         .tooltip_text(tr("Löschen (Entf)", "Delete (Del)"))
-        .css_classes(["destructive-action", "tool-icon-btn"])
+        .css_classes(["carousel-action-btn", "carousel-action-danger"])
         .build();
     let new_btn = gtk4::Button::builder()
-        .child(&icons::icon_image("jas-capture-region", 24))
+        .child(&icons::icon_image("jas-capture-region", 30))
         .tooltip_text(tr("Neue Aufnahme (N)", "New capture (N)"))
-        .css_classes(["tool-icon-btn"])
+        .css_classes(["carousel-action-btn"])
         .build();
     let prefs_btn = gtk4::Button::builder()
-        .child(&icons::icon_image("jas-settings", 24))
+        .child(&icons::icon_image("jas-settings", 30))
         .tooltip_text(tr("Einstellungen (,)", "Preferences (,)"))
-        .css_classes(["tool-icon-btn"])
+        .css_classes(["carousel-action-btn"])
         .build();
     let flip_btn = if !position.is_vertical() {
         let tooltip = format!(
@@ -282,9 +286,9 @@ pub fn open_carousel(state: AppState) {
         );
         Some(
             gtk4::Button::builder()
-                .child(&icons::icon_image("jas-flip-vertical", 24))
+                .child(&icons::icon_image("jas-flip-vertical", 30))
                 .tooltip_text(&tooltip)
-                .css_classes(["tool-icon-btn"])
+                .css_classes(["carousel-action-btn"])
                 .build(),
         )
     } else {
@@ -321,13 +325,49 @@ pub fn open_carousel(state: AppState) {
         dock.append(&meta_box);
     } else {
         dock.append(&drawing_area);
+        let hints_row = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(10)
+            .halign(gtk4::Align::Center)
+            .build();
+        let add_hint = |keys: &str, label: &str| {
+            let item = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+            item.append(
+                &gtk4::Label::builder()
+                    .label(keys)
+                    .css_classes(["carousel-keycap"])
+                    .build(),
+            );
+            item.append(
+                &gtk4::Label::builder()
+                    .label(label)
+                    .css_classes(["carousel-hint-label"])
+                    .build(),
+            );
+            hints_row.append(&item);
+        };
+        add_hint("← →", tr("Blättern", "Browse"));
+        add_hint("Enter", tr("Kopieren", "Copy"));
+        add_hint("E", tr("Bearbeiten", "Edit"));
+        add_hint("Del", tr("Löschen", "Delete"));
+        add_hint("Esc", tr("Schließen", "Close"));
+
+        let center_col = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(6)
+            .halign(gtk4::Align::Center)
+            .valign(gtk4::Align::Center)
+            .build();
+        center_col.append(&actions);
+        center_col.append(&hints_row);
+
         let footer = gtk4::CenterBox::builder()
             .margin_start(18)
             .margin_end(14)
             .margin_bottom(12)
             .build();
         footer.set_start_widget(Some(&meta_box));
-        footer.set_center_widget(Some(&actions));
+        footer.set_center_widget(Some(&center_col));
         footer.set_end_widget(Some(&close_btn));
         dock.append(&footer);
     }
@@ -460,6 +500,7 @@ pub fn open_carousel(state: AppState) {
 
         let target = st.selected as f64;
         let diff = target - st.visual_index;
+        let mut needs_redraw = false;
         if diff.abs() > 0.001 || st.visual_velocity.abs() > 0.002 {
             let stiffness = 190.0;
             let damping = 24.0;
@@ -470,6 +511,13 @@ pub fn open_carousel(state: AppState) {
                 st.visual_index = target;
                 st.visual_velocity = 0.0;
             }
+            needs_redraw = true;
+        }
+        let hovered = st.hovered_index;
+        if step_hover_lifts(&mut st.hover_lifts, hovered, dt) {
+            needs_redraw = true;
+        }
+        if needs_redraw {
             area.queue_draw();
         }
         let _ = &area_tick;
@@ -550,23 +598,30 @@ pub fn open_carousel(state: AppState) {
         for idx in ordered {
             let offset = idx as f64 - visual_idx;
             let dist = offset.abs();
-            let scale = (1.0 - dist * 0.14).clamp(0.62, 1.0);
-            let alpha = (1.0 - dist * 0.24).clamp(0.22, 1.0);
+            let lift = st.hover_lifts.get(&idx).copied().unwrap_or(0.0);
+            let scale = (1.0 - dist * 0.14 + lift * 0.03).clamp(0.62, 1.03);
+            let alpha = (1.0 - dist * 0.24 + lift * 0.12).clamp(0.22, 1.0);
             let cw = base_card_w * scale;
             let ch = base_card_h * scale;
 
             let (cx, cy) = if vertical {
-                (center_x - cw * 0.5, center_y + offset * spacing - ch * 0.5)
+                (
+                    center_x - cw * 0.5 - lift * 5.0,
+                    center_y + offset * spacing - ch * 0.5,
+                )
             } else {
-                (center_x + offset * spacing - cw * 0.5, center_y - ch * 0.5)
+                (
+                    center_x + offset * spacing - cw * 0.5,
+                    center_y - ch * 0.5 - lift * 7.0,
+                )
             };
 
             hit_rects.push((idx, cx, cy, cw, ch));
 
             // Card shadow
             let _ = cr.save();
-            draw_rounded_rect(cr, cx + 2.0, cy + 4.0, cw, ch, 12.0);
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.35 * alpha);
+            draw_rounded_rect(cr, cx + 2.0, cy + 4.0 + lift * 3.0, cw, ch, 12.0);
+            cr.set_source_rgba(0.0, 0.0, 0.0, (0.35 + lift * 0.14) * alpha);
             let _ = cr.fill();
             let _ = cr.restore();
 
@@ -599,12 +654,35 @@ pub fn open_carousel(state: AppState) {
             }
             let _ = cr.restore();
 
-            // Border / active focus ring
+            // Soft 2-layer glow halo behind the selected card border
+            if idx == selected_idx {
+                for (pad, halo_alpha, lw) in [(5.0, 0.12, 4.0), (2.5, 0.24, 2.5)] {
+                    let _ = cr.save();
+                    draw_rounded_rect(
+                        cr,
+                        cx - pad,
+                        cy - pad,
+                        cw + pad * 2.0,
+                        ch + pad * 2.0,
+                        12.0 + pad * 0.6,
+                    );
+                    cr.set_source_rgba(0.24, 0.62, 0.98, halo_alpha);
+                    cr.set_line_width(lw);
+                    let _ = cr.stroke();
+                    let _ = cr.restore();
+                }
+            }
+
+            // Border / active focus ring / hover highlight
             let _ = cr.save();
             draw_rounded_rect(cr, cx, cy, cw, ch, 12.0);
             if idx == selected_idx {
-                cr.set_source_rgba(0.24, 0.62, 0.98, 0.96);
+                cr.set_source_rgba(0.35, 0.68, 1.0, 0.98);
                 cr.set_line_width(3.0);
+            } else if lift > 0.02 {
+                let border_a = ((0.18 + lift * 0.36) * alpha).clamp(0.0, 0.85);
+                cr.set_source_rgba(0.75, 0.86, 1.0, border_a);
+                cr.set_line_width(1.2 + lift * 0.8);
             } else {
                 cr.set_source_rgba(1.0, 1.0, 1.0, 0.18 * alpha);
                 cr.set_line_width(1.2);
@@ -618,11 +696,14 @@ pub fn open_carousel(state: AppState) {
     });
 
     // Actions closures
+    let copy_flash_gen = Rc::new(Cell::new(0_u64));
     let do_copy = Rc::new({
         let cstate = Rc::clone(&cstate);
         let store = state.store.clone();
         let toast_overlay = toast_overlay.clone();
         let window = window.clone();
+        let copy_btn_flash = copy_btn.clone();
+        let copy_flash_gen = Rc::clone(&copy_flash_gen);
         move |close_after: bool| {
             let item = cstate.borrow().current_item().cloned();
             if let Some(item) = item {
@@ -631,8 +712,18 @@ pub fn open_carousel(state: AppState) {
                     .and_then(|img| copy_rgba_to_clipboard(&img))
                 {
                     Ok(()) => {
+                        crate::ui::flash_copy_feedback(
+                            &copy_btn_flash,
+                            &copy_flash_gen,
+                            "jas-copy",
+                            30,
+                        );
                         if close_after {
-                            window.close();
+                            let win_close = window.clone();
+                            glib::timeout_add_local_once(
+                                std::time::Duration::from_millis(180),
+                                move || win_close.close(),
+                            );
                         } else {
                             toast_overlay.add_toast(plain_toast(tr(
                                 "In Zwischenablage kopiert",
@@ -945,6 +1036,47 @@ pub fn open_carousel(state: AppState) {
     });
     drawing_area.add_controller(scroll_ctrl);
 
+    // Smooth card hover tracking & pointer cursor
+    let motion_ctrl = gtk4::EventControllerMotion::new();
+    let update_hover = Rc::new({
+        let cstate = Rc::clone(&cstate);
+        let area = drawing_area.clone();
+        move |pos: Option<(f64, f64)>| {
+            let mut st = cstate.borrow_mut();
+            let next_hover = pos.and_then(|(px, py)| {
+                st.card_rects
+                    .iter()
+                    .find(|(_, cx, cy, cw, ch)| {
+                        px >= *cx && px <= *cx + *cw && py >= *cy && py <= *cy + *ch
+                    })
+                    .map(|(idx, _, _, _, _)| *idx)
+            });
+            if st.hovered_index != next_hover {
+                st.hovered_index = next_hover;
+                drop(st);
+                if next_hover.is_some() {
+                    area.set_cursor(gdk::Cursor::from_name("pointer", None).as_ref());
+                } else {
+                    area.set_cursor(None);
+                }
+                area.queue_draw();
+            }
+        }
+    });
+    {
+        let hover_enter = Rc::clone(&update_hover);
+        motion_ctrl.connect_enter(move |_, x, y| hover_enter(Some((x, y))));
+    }
+    {
+        let hover_move = Rc::clone(&update_hover);
+        motion_ctrl.connect_motion(move |_, x, y| hover_move(Some((x, y))));
+    }
+    {
+        let hover_leave = Rc::clone(&update_hover);
+        motion_ctrl.connect_leave(move |_| hover_leave(None));
+    }
+    drawing_area.add_controller(motion_ctrl);
+
     // Click card to select; double-click to edit
     let click_card = gtk4::GestureClick::new();
     let cstate_click = Rc::clone(&cstate);
@@ -1194,6 +1326,40 @@ fn compute_preview_natural_size(tex_size: Option<(i32, i32)>, horizontal: bool) 
 
 fn compute_preview_glide_px(axis_len: f32) -> f32 {
     (axis_len * 0.085).clamp(48.0, 128.0)
+}
+
+fn step_hover_lifts(lifts: &mut HashMap<usize, f64>, hovered: Option<usize>, dt: f64) -> bool {
+    if let Some(idx) = hovered {
+        lifts.entry(idx).or_insert(0.0);
+    }
+    if lifts.is_empty() {
+        return false;
+    }
+    let factor = 1.0 - (-14.0 * dt.clamp(0.001, 0.05)).exp();
+    let mut changed = false;
+    let mut to_remove = Vec::new();
+    for (&idx, val) in lifts.iter_mut() {
+        let target = if hovered == Some(idx) { 1.0 } else { 0.0 };
+        if (target - *val).abs() > 0.004 {
+            let next = *val + (target - *val) * factor;
+            *val = if (target - next).abs() <= 0.004 {
+                target
+            } else {
+                next
+            };
+            changed = true;
+        } else if (*val - target).abs() > f64::EPSILON {
+            *val = target;
+            changed = true;
+        }
+        if target == 0.0 && *val < 0.005 {
+            to_remove.push(idx);
+        }
+    }
+    for idx in to_remove {
+        lifts.remove(&idx);
+    }
+    changed
 }
 
 fn schedule_neighbor_preloads(
@@ -1547,5 +1713,29 @@ mod tests {
         );
         assert_eq!(dd_mid, 330.0);
         assert_eq!(dp_mid, -127.0);
+    }
+
+    #[test]
+    fn hover_lift_animates_smoothly_and_prunes_settled_entries() {
+        let mut lifts = HashMap::new();
+        assert!(!step_hover_lifts(&mut lifts, None, 1.0 / 60.0));
+        assert!(lifts.is_empty());
+
+        // Hovering card 2 ramps lift smoothly toward 1.0
+        assert!(step_hover_lifts(&mut lifts, Some(2), 1.0 / 60.0));
+        let first = lifts[&2];
+        assert!(first > 0.0 && first < 1.0);
+
+        for _ in 0..80 {
+            step_hover_lifts(&mut lifts, Some(2), 1.0 / 60.0);
+        }
+        assert!((lifts[&2] - 1.0).abs() <= 0.005);
+
+        // Moving pointer away settles back to 0 and prunes the map entry
+        assert!(step_hover_lifts(&mut lifts, None, 1.0 / 60.0));
+        for _ in 0..100 {
+            step_hover_lifts(&mut lifts, None, 1.0 / 60.0);
+        }
+        assert!(!lifts.contains_key(&2));
     }
 }

@@ -589,7 +589,7 @@ pub fn open_region_overlay_with_token(
 
         let sel_badge = gtk4::Button::builder()
             .child(&icons::icon_image("jas-capture-region", 28))
-            .css_classes(["suggested-action"])
+            .css_classes(["capture-toolbar-primary"])
             .tooltip_text(tr(
                 "Bereich auswählen — Ziehen mit 6×-Live-Lupe (Leiste blendet beim Ziehen aus)",
                 "Select region — drag with 6× live loupe (bar hides while dragging)",
@@ -803,9 +803,9 @@ pub fn open_region_overlay_with_token(
         toolbar.append(&flip_btn);
 
         let cancel_btn = gtk4::Button::builder()
-            .child(&icons::icon_image("window-close-symbolic", 24))
+            .child(&icons::icon_image("jas-close", 24))
             .tooltip_text(tr("Abbrechen (Esc)", "Cancel (Esc)"))
-            .css_classes(["flat"])
+            .css_classes(["capture-toolbar-close"])
             .build();
         let close_cancel = Rc::clone(&close_session);
         let done_cancel = Rc::clone(&completed);

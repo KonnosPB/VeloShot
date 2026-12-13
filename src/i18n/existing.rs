@@ -1780,6 +1780,31 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
             "Opnieuw proberen",
             "Riprova",
         ),
+        "Browse" => pick(
+            lang,
+            "Περιήγηση",
+            "Parcourir",
+            "Navegar",
+            "Bladeren",
+            "Sfoglia",
+        ),
+        "Copy" => pick(lang, "Αντιγραφή", "Copier", "Copiar", "Kopiëren", "Copia"),
+        "Edit" => pick(
+            lang,
+            "Επεξεργασία",
+            "Éditer",
+            "Editar",
+            "Bewerken",
+            "Modifica",
+        ),
+        "Delete" => pick(
+            lang,
+            "Διαγραφή",
+            "Supprimer",
+            "Eliminar",
+            "Verwijderen",
+            "Elimina",
+        ),
 
         _ => None,
     }
