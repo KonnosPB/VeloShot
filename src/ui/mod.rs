@@ -204,7 +204,7 @@ pub fn install_css() {
             min-width: 22px;
             min-height: 22px;
             padding: 0;
-            border-radius: 999px;
+            border-radius: 8px;
             border: 2px solid rgba(255, 255, 255, 0.35);
             transition: transform 130ms cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 130ms ease;
         }
