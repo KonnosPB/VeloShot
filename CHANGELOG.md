@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-13
+
 ### Fixed
 - **Wayland Activation-Token Forwarding over Snap IPC:** Forwarded `XDG_ACTIVATION_TOKEN` / `DESKTOP_STARTUP_ID` over the Snap-private Unix domain socket (`veloshot.sock`) so Snap CLI / shortcut triggers also raise and focus capture overlays cleanly above active windows.
 
