@@ -2128,6 +2128,15 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
             "Culoare text pentru text și bule de dialog",
             "Колір тексту для тексту й виносок",
         ),
+        "Try again" => pick(
+            lang,
+            "Tentar novamente",
+            "Spróbuj ponownie",
+            "Zkusit znovu",
+            "Újrapróbálás",
+            "Încearcă din nou",
+            "Спробувати знову",
+        ),
 
         _ => None,
     }

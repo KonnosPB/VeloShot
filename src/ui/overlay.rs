@@ -457,6 +457,16 @@ fn build_monitor_targets(full_img: &RgbaImage, monitors: Vec<MonitorEntry>) -> V
 
 /// Opens 1:1 per-monitor fullscreen interactive selection overlays on top of the frozen screenshot.
 pub fn open_region_overlay(state: AppState, full_img: RgbaImage) {
+    open_region_overlay_with_token(state, full_img, None);
+}
+
+/// Opens 1:1 per-monitor fullscreen interactive selection overlays, optionally applying a
+/// Wayland activation token (`startup-id`) so the compositor raises and focuses above active windows.
+pub fn open_region_overlay_with_token(
+    state: AppState,
+    full_img: RgbaImage,
+    activation_token: Option<String>,
+) {
     let full_img_rc = Rc::new(full_img);
     let monitors = discover_monitors();
     let mut targets = build_monitor_targets(&full_img_rc, monitors);
@@ -501,6 +511,7 @@ pub fn open_region_overlay(state: AppState, full_img: RgbaImage) {
             }
         })
     };
+    *state.active_overlay_close.borrow_mut() = Some(Rc::clone(&close_session));
 
     for (mon_idx, target) in targets.iter().enumerate() {
         let canvas = OverlayCanvas::new(&target.image);
@@ -515,6 +526,20 @@ pub fn open_region_overlay(state: AppState, full_img: RgbaImage) {
             .decorated(false)
             .build();
         session_windows.borrow_mut().push(window.clone());
+
+        let active_overlay_req = Rc::clone(&state.active_overlay_close);
+        let close_cb_req = Rc::clone(&close_session);
+        let active_overlay_destroy = Rc::clone(&state.active_overlay_close);
+        let close_cb_destroy = Rc::clone(&close_session);
+        window.connect_destroy(move |_| {
+            let mut slot = active_overlay_destroy.borrow_mut();
+            if slot
+                .as_ref()
+                .is_some_and(|cur| Rc::ptr_eq(cur, &close_cb_destroy))
+            {
+                *slot = None;
+            }
+        });
 
         if let Some(cursor) = gdk::Cursor::from_name("crosshair", None) {
             window.set_cursor(Some(&cursor));
@@ -536,6 +561,13 @@ pub fn open_region_overlay(state: AppState, full_img: RgbaImage) {
 
         let close_req = Rc::clone(&close_session);
         window.connect_close_request(move |_| {
+            let mut slot = active_overlay_req.borrow_mut();
+            if slot
+                .as_ref()
+                .is_some_and(|cur| Rc::ptr_eq(cur, &close_cb_req))
+            {
+                *slot = None;
+            }
             close_req();
             glib::Propagation::Proceed
         });
@@ -1044,6 +1076,14 @@ pub fn open_region_overlay(state: AppState, full_img: RgbaImage) {
             window.fullscreen_on_monitor(mon);
         } else {
             window.fullscreen();
+        }
+        if mon_idx == 0
+            && let Some(tok) = activation_token
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            window.set_startup_id(tok);
         }
         window.present();
         if mon_idx == 0 {

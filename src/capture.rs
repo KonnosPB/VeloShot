@@ -25,6 +25,26 @@ pub(crate) fn tokio_runtime() -> &'static Runtime {
     })
 }
 
+struct WithTokio<F>(std::pin::Pin<Box<F>>);
+
+impl<F: std::future::Future> std::future::Future for WithTokio<F> {
+    type Output = F::Output;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let _guard = tokio_runtime().enter();
+        self.0.as_mut().poll(cx)
+    }
+}
+
+/// Polls an async portal future with VeloShot's Tokio reactor entered on the caller thread
+/// so GTK-bound resources like `ashpd::WindowIdentifier` never leave the GTK main thread.
+pub async fn run_with_tokio<F: std::future::Future>(fut: F) -> F::Output {
+    WithTokio(Box::pin(fut)).await
+}
+
 fn should_cleanup_portal_file(
     path: &Path,
     picture_dir: Option<&Path>,
@@ -105,19 +125,46 @@ impl std::fmt::Display for CaptureError {
 fn map_portal_error(err: ashpd::Error) -> CaptureError {
     match err {
         ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled) => CaptureError::Cancelled,
-        ashpd::Error::Response(other) => CaptureError::PermissionRequired(other.to_string()),
-        other => CaptureError::Other(other.into()),
+        ashpd::Error::Response(ashpd::desktop::ResponseError::Other) => {
+            CaptureError::PermissionRequired(
+                "Portal response error: Other (code 2 — screenshot permission required or parent window not focused)".to_string(),
+            )
+        }
+        ashpd::Error::Portal(ashpd::PortalError::Cancelled(_)) => CaptureError::Cancelled,
+        ashpd::Error::Portal(portal_err) => {
+            let text = portal_err.to_string();
+            if matches!(portal_err, ashpd::PortalError::NotAllowed(_))
+                || text.contains("AccessDenied")
+                || text.contains("NotAllowed")
+            {
+                CaptureError::PermissionRequired(format!("Portal error: {text}"))
+            } else {
+                CaptureError::Other(anyhow!("Portal error: {text}"))
+            }
+        }
+        ashpd::Error::Zbus(zbus_err) => {
+            let text = zbus_err.to_string();
+            if text.contains("AccessDenied") || text.contains("NotAllowed") {
+                CaptureError::PermissionRequired(format!("D-Bus portal error: {text}"))
+            } else {
+                CaptureError::Other(anyhow!("D-Bus portal error: {text}"))
+            }
+        }
+        other => CaptureError::Other(anyhow!("Portal error: {other}")),
     }
 }
 
-/// Captures a fullscreen screenshot silently using `xdg-desktop-portal`.
+/// Captures a fullscreen screenshot silently using `xdg-desktop-portal` with an optional parent window handle.
 ///
 /// Never falls back to `interactive(true)` (which would launch the desktop's own
 /// screenshot UI); instead returns [`CaptureError::PermissionRequired`] so the UI
 /// can briefly focus a VeloShot window and let GNOME show the permission dialog.
-pub async fn capture_fullscreen_async() -> std::result::Result<RgbaImage, CaptureError> {
+pub async fn capture_fullscreen_with_identifier_async(
+    identifier: Option<ashpd::WindowIdentifier>,
+) -> std::result::Result<RgbaImage, CaptureError> {
     let started_at = SystemTime::now();
     let req = Screenshot::request()
+        .identifier(identifier)
         .interactive(false)
         .modal(true)
         .send()
@@ -131,25 +178,32 @@ pub async fn capture_fullscreen_async() -> std::result::Result<RgbaImage, Captur
         .map_err(CaptureError::Other)
 }
 
-/// Captures a window or screen using the interactive GNOME portal dialog.
-pub async fn capture_interactive_async() -> Result<RgbaImage> {
+/// Captures a fullscreen screenshot silently using `xdg-desktop-portal`.
+pub async fn capture_fullscreen_async() -> std::result::Result<RgbaImage, CaptureError> {
+    capture_fullscreen_with_identifier_async(None).await
+}
+
+/// Captures a window or screen using the interactive GNOME portal dialog with an optional parent window handle.
+pub async fn capture_interactive_with_identifier_async(
+    identifier: Option<ashpd::WindowIdentifier>,
+) -> Result<RgbaImage> {
     let started_at = SystemTime::now();
     let response = Screenshot::request()
+        .identifier(identifier)
         .interactive(true)
         .modal(true)
         .send()
         .await
-        .context("Interaktiver Portal-Screenshot fehlgeschlagen")?
+        .map_err(|err| anyhow!("Interaktiver Portal-Screenshot fehlgeschlagen: {err}"))?
         .response()
-        .map_err(|err| {
-            if matches!(
-                err,
-                ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)
-            ) {
+        .map_err(|err| match err {
+            ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled) => {
                 anyhow!("Aufnahme abgebrochen")
-            } else {
-                anyhow!("Keine Screenshot-Antwort vom Portal erhalten: {err}")
             }
+            ashpd::Error::Response(ashpd::desktop::ResponseError::Other) => {
+                anyhow!("Keine Screenshot-Antwort vom Portal erhalten (Other / code 2)")
+            }
+            other => anyhow!("Keine Screenshot-Antwort vom Portal erhalten: {other}"),
         })?;
 
     load_portal_response(response, started_at).await
@@ -161,16 +215,6 @@ pub fn spawn_capture_async() -> async_channel::Receiver<std::result::Result<Rgba
     let (tx, rx) = async_channel::bounded(1);
     tokio_runtime().spawn(async move {
         let res = capture_fullscreen_async().await;
-        let _ = tx.send(res).await;
-    });
-    rx
-}
-
-/// Spawns interactive portal capture (used for Wayland window picking).
-pub fn spawn_interactive_capture_async() -> async_channel::Receiver<Result<RgbaImage>> {
-    let (tx, rx) = async_channel::bounded(1);
-    tokio_runtime().spawn(async move {
-        let res = capture_interactive_async().await;
         let _ = tx.send(res).await;
     });
     rx
@@ -350,5 +394,33 @@ mod tests {
         ));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn map_portal_error_preserves_descriptive_diagnostics() {
+        assert!(matches!(
+            map_portal_error(ashpd::Error::Response(
+                ashpd::desktop::ResponseError::Cancelled
+            )),
+            CaptureError::Cancelled
+        ));
+
+        match map_portal_error(ashpd::Error::Response(ashpd::desktop::ResponseError::Other)) {
+            CaptureError::PermissionRequired(msg) => {
+                assert!(msg.contains("Other"));
+                assert!(msg.contains("code 2"));
+                assert_ne!(msg.trim(), "Other");
+            }
+            other => panic!("expected PermissionRequired, got {other:?}"),
+        }
+
+        match map_portal_error(ashpd::Error::Portal(ashpd::PortalError::NotAllowed(
+            "Only the focused app is allowed to show a system access dialog".to_string(),
+        ))) {
+            CaptureError::PermissionRequired(msg) => {
+                assert!(msg.contains("focused app"));
+            }
+            other => panic!("expected PermissionRequired, got {other:?}"),
+        }
     }
 }

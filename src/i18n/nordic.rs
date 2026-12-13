@@ -1470,6 +1470,13 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
             "Tekstfarge for tekst og snakkebobler",
             "Tekstin väri tekstille ja puhekuplille",
         ),
+        "Try again" => pick(
+            lang,
+            "Försök igen",
+            "Prøv igen",
+            "Prøv på nytt",
+            "Yritä uudelleen",
+        ),
 
         _ => None,
     }

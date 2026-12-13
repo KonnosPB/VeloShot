@@ -29,9 +29,34 @@ use crate::ipc::{CliAction, IpcCommand, IpcRequest, parse_cli_args};
 use crate::shortcuts::PortalShortcutEvent;
 use crate::tray::TrayCommand;
 use crate::ui::{
-    AppState, cancel_active_countdown, carousel, main_window, preferences, trigger_capture_flow,
-    trigger_delayed_capture,
+    AppState, cancel_active_countdown, carousel, main_window, preferences,
+    trigger_capture_flow_with_token, trigger_delayed_capture,
 };
+
+fn non_empty_trimmed(raw: Option<String>) -> Option<String> {
+    raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn extract_activation_token_from_cmdline(cmdline: &gio::ApplicationCommandLine) -> Option<String> {
+    if let Some(data) = cmdline.platform_data() {
+        let dict = glib::VariantDict::new(Some(&data));
+        for key in ["activation-token", "desktop-startup-id"] {
+            if let Ok(Some(val)) = dict.lookup::<String>(key)
+                && let Some(tok) = non_empty_trimmed(Some(val))
+            {
+                return Some(tok);
+            }
+        }
+    }
+    for var in ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"] {
+        if let Some(val) = cmdline.getenv(var)
+            && let Some(tok) = non_empty_trimmed(Some(val.to_string()))
+        {
+            return Some(tok);
+        }
+    }
+    None
+}
 
 fn dispatch_command(
     cmd: IpcCommand,
@@ -39,11 +64,12 @@ fn dispatch_command(
     app: &adw::Application,
     hold: &Rc<RefCell<Option<gio::ApplicationHoldGuard>>>,
     snap_sock: Option<&PathBuf>,
+    activation_token: Option<String>,
 ) -> bool {
     state.reload_config();
     match cmd {
         IpcCommand::Capture => {
-            trigger_capture_flow(state, None);
+            trigger_capture_flow_with_token(state, None, activation_token);
             false
         }
         IpcCommand::CaptureDelayed {
@@ -310,6 +336,7 @@ fn main() -> ExitCode {
                         &app_tray,
                         &hold_tray,
                         snap_sock_tray.as_ref(),
+                        None,
                     ) {
                         break;
                     }
@@ -334,6 +361,7 @@ fn main() -> ExitCode {
                         &app_portal_sc,
                         &hold_portal_sc,
                         snap_sock_portal_sc.as_ref(),
+                        None,
                     ) {
                         break;
                     }
@@ -358,6 +386,7 @@ fn main() -> ExitCode {
                             &app_ipc,
                             &hold_ipc,
                             Some(&sock),
+                            None,
                         ) {
                             break;
                         }
@@ -366,9 +395,17 @@ fn main() -> ExitCode {
             }
         }
 
+        let activation_token = extract_activation_token_from_cmdline(cmdline);
         match parsed {
             Ok(CliAction::Run(req)) => {
-                dispatch_command(req.command, state, app, &hold_cmd, snap_sock_cmd.as_ref());
+                dispatch_command(
+                    req.command,
+                    state,
+                    app,
+                    &hold_cmd,
+                    snap_sock_cmd.as_ref(),
+                    activation_token,
+                );
             }
             Ok(CliAction::Help | CliAction::Version) => {}
             Err(err) => {

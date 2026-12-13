@@ -56,7 +56,12 @@ echo "Stopping running background daemon (if any)..."
 if command -v veloshot >/dev/null 2>&1; then
     veloshot quit >/dev/null 2>&1 || true
 fi
-sleep 0.2
+for _ in $(seq 1 20); do
+    if ! pgrep -u "$USER" -f 'veloshot daemon' >/dev/null 2>&1; then
+        break
+    fi
+    sleep 0.1
+done
 
 mkdir -p ~/.local/bin \
          ~/.local/share/applications \
@@ -101,6 +106,14 @@ if command -v update-desktop-database >/dev/null 2>&1; then
 fi
 
 echo "Starting veloshot daemon..."
-nohup ~/.local/bin/veloshot daemon >/dev/null 2>&1 &
+if command -v systemd-run >/dev/null 2>&1 && \
+   systemd-run --user --quiet --collect --unit="veloshot-daemon-$$" "$HOME/.local/bin/veloshot" daemon; then
+    :
+else
+    env -u SNAP -u SNAP_NAME -u SNAP_INSTANCE_NAME -u SNAP_INSTANCE_KEY \
+        -u SNAP_COMMON -u SNAP_DATA -u SNAP_USER_COMMON -u SNAP_USER_DATA \
+        -u SNAP_REEXEC -u GTK_PATH -u GIO_MODULE_DIR -u GSETTINGS_SCHEMA_DIR \
+        nohup "$HOME/.local/bin/veloshot" daemon >/dev/null 2>&1 &
+fi
 
 echo "VeloShot installed and daemon restarted."

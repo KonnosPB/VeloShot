@@ -1772,6 +1772,14 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
             "Tekstkleur voor tekst en tekstballonnen",
             "Colore testo per testo e fumetti",
         ),
+        "Try again" => pick(
+            lang,
+            "Δοκιμή ξανά",
+            "Réessayer",
+            "Reintentar",
+            "Opnieuw proberen",
+            "Riprova",
+        ),
 
         _ => None,
     }

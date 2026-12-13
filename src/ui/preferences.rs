@@ -538,8 +538,8 @@ fn build_preferences_page(
 
     // --- Group 3: Tastenkombinationen ---
     let desktop = shortcuts::detect_desktop_env();
-    let use_portal_ui =
-        shortcuts::is_portal_shortcuts_available() || shortcuts::is_running_in_snap();
+    let use_portal_ui = !shortcuts::prefers_native_desktop_shortcuts()
+        && (shortcuts::is_portal_shortcuts_available() || shortcuts::is_running_in_snap());
     let shortcut_group = if use_portal_ui {
         adw::PreferencesGroup::builder()
             .title(tr("Tastenkombinationen", "Keyboard Shortcuts"))
@@ -593,6 +593,7 @@ fn build_preferences_page(
             let state_portal = state.clone();
             let toast_portal = toast_overlay.clone();
             let row_portal = portal_row.clone();
+            let win_portal = window.clone();
             portal_btn.connect_clicked(move |btn| {
                 btn.set_sensitive(false);
                 toast_portal.add_toast(plain_toast(tr(
@@ -600,16 +601,19 @@ fn build_preferences_page(
                     "Waiting for system dialog…",
                 )));
                 let cfg = state_portal.config.borrow().clone();
-                let rx = shortcuts::request_portal_shortcut_bind(
-                    &cfg.capture_shortcut,
-                    &cfg.history_shortcut,
-                );
                 let btn_done = btn.clone();
                 let state_done = state_portal.clone();
                 let toast_done = toast_portal.clone();
                 let row_done = row_portal.clone();
+                let win_handle = win_portal.clone();
                 glib::MainContext::default().spawn_local(async move {
-                    if let Ok(res) = rx.recv().await {
+                    let identifier = ashpd::WindowIdentifier::from_native(&win_handle).await;
+                    let rx = shortcuts::request_portal_shortcut_bind(
+                        &cfg.capture_shortcut,
+                        &cfg.history_shortcut,
+                        identifier,
+                    );
+                    if let Ok((res, _returned_id)) = rx.recv().await {
                         let msg = match res {
                             Ok(info) => {
                                 state_done.reload_config();
@@ -666,6 +670,7 @@ fn build_preferences_page(
         let capture_entry = adw::EntryRow::builder()
             .title(tr("Screenshot aufnehmen", "Capture screenshot"))
             .text(&state.config.borrow().capture_shortcut)
+            .show_apply_button(true)
             .build();
         let state_cap_key = state.clone();
         capture_entry.connect_changed(move |entry| {
@@ -673,11 +678,33 @@ fn build_preferences_page(
             cfg.capture_shortcut = entry.text().to_string();
             let _ = cfg.save();
         });
+        {
+            let state_cap_apply = state.clone();
+            let toast_cap_apply = toast_overlay.clone();
+            capture_entry.connect_apply(move |entry| {
+                let text = entry.text().to_string();
+                let cfg = {
+                    let mut cfg = state_cap_apply.config.borrow_mut();
+                    cfg.capture_shortcut = text;
+                    let _ = cfg.save();
+                    cfg.clone()
+                };
+                let msg = match shortcuts::apply_desktop_shortcuts(
+                    &cfg.capture_shortcut,
+                    &cfg.history_shortcut,
+                ) {
+                    Ok(info) => info,
+                    Err(err) => format!("{}: {err}", tr("Fehler beim Einrichten", "Setup error")),
+                };
+                toast_cap_apply.add_toast(plain_toast(&msg));
+            });
+        }
         shortcut_group.add(&capture_entry);
 
         let history_entry = adw::EntryRow::builder()
             .title(tr("Karussell-Historie öffnen", "Open carousel history"))
             .text(&state.config.borrow().history_shortcut)
+            .show_apply_button(true)
             .build();
         let state_hist_key = state.clone();
         history_entry.connect_changed(move |entry| {
@@ -685,6 +712,27 @@ fn build_preferences_page(
             cfg.history_shortcut = entry.text().to_string();
             let _ = cfg.save();
         });
+        {
+            let state_hist_apply = state.clone();
+            let toast_hist_apply = toast_overlay.clone();
+            history_entry.connect_apply(move |entry| {
+                let text = entry.text().to_string();
+                let cfg = {
+                    let mut cfg = state_hist_apply.config.borrow_mut();
+                    cfg.history_shortcut = text;
+                    let _ = cfg.save();
+                    cfg.clone()
+                };
+                let msg = match shortcuts::apply_desktop_shortcuts(
+                    &cfg.capture_shortcut,
+                    &cfg.history_shortcut,
+                ) {
+                    Ok(info) => info,
+                    Err(err) => format!("{}: {err}", tr("Fehler beim Einrichten", "Setup error")),
+                };
+                toast_hist_apply.add_toast(plain_toast(&msg));
+            });
+        }
         shortcut_group.add(&history_entry);
 
         // Comfort switch: redirect desktop's default Print screenshot shortcut to VeloShot
@@ -728,40 +776,40 @@ fn build_preferences_page(
                 }
             });
             shortcut_group.add(&redirect_row);
+        } else {
+            let apply_btn = gtk4::Button::builder()
+                .label(tr("Im Desktop einrichten", "Apply in Desktop"))
+                .valign(gtk4::Align::Center)
+                .build();
+
+            let apply_row = adw::ActionRow::builder()
+                .title(tr(
+                    "Nur eigene Kürzel übernehmen",
+                    "Apply custom shortcuts only",
+                ))
+                .subtitle(tr(
+                    "Schreibt die Tastenkürzel direkt in die Einstellungen deiner Desktop-Umgebung",
+                    "Writes the shortcuts directly into your desktop environment settings",
+                ))
+                .build();
+            apply_row.add_suffix(&apply_btn);
+            apply_row.set_activatable_widget(Some(&apply_btn));
+
+            let state_apply = state.clone();
+            let toast_apply = toast_overlay.clone();
+            apply_btn.connect_clicked(move |_| {
+                let cfg = state_apply.config.borrow().clone();
+                let msg = match shortcuts::apply_desktop_shortcuts(
+                    &cfg.capture_shortcut,
+                    &cfg.history_shortcut,
+                ) {
+                    Ok(info) => info,
+                    Err(err) => format!("{}: {err}", tr("Fehler beim Einrichten", "Setup error")),
+                };
+                toast_apply.add_toast(plain_toast(&msg));
+            });
+            shortcut_group.add(&apply_row);
         }
-
-        let apply_btn = gtk4::Button::builder()
-            .label(tr("Im Desktop einrichten", "Apply in Desktop"))
-            .valign(gtk4::Align::Center)
-            .build();
-
-        let apply_row = adw::ActionRow::builder()
-            .title(tr(
-                "Nur eigene Kürzel übernehmen",
-                "Apply custom shortcuts only",
-            ))
-            .subtitle(tr(
-                "Schreibt die Tastenkürzel direkt in die Einstellungen deiner Desktop-Umgebung",
-                "Writes the shortcuts directly into your desktop environment settings",
-            ))
-            .build();
-        apply_row.add_suffix(&apply_btn);
-        apply_row.set_activatable_widget(Some(&apply_btn));
-
-        let state_apply = state.clone();
-        let toast_apply = toast_overlay.clone();
-        apply_btn.connect_clicked(move |_| {
-            let cfg = state_apply.config.borrow().clone();
-            let msg = match shortcuts::apply_desktop_shortcuts(
-                &cfg.capture_shortcut,
-                &cfg.history_shortcut,
-            ) {
-                Ok(info) => info,
-                Err(err) => format!("{}: {err}", tr("Fehler beim Einrichten", "Setup error")),
-            };
-            toast_apply.add_toast(plain_toast(&msg));
-        });
-        shortcut_group.add(&apply_row);
     }
     page.add(&shortcut_group);
 

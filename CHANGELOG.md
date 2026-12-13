@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.2.3] - 2026-12-12
+## [0.2.3] - 2026-12-13
 
 ### Added
 - **Delayed Screenshot Capture with Live Countdown:** Added full timed-snapshot support (`3 s`, `5 s`, `10 s`, or custom `1..=60 s`) across the system tray submenu, main window `adw::SplitButton` popover, overlay mini-bar, Preferences (`custom_delay_secs` and `delayed_capture_mode`), and CLI/IPC (`veloshot capture --delay <SEC>` / `-d <SEC>`, `--fullscreen` / `-f`, `--region`), featuring a live numeric countdown badge in the top-bar tray icon and a cancelable floating countdown pill (localized in all 17 languages).
@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **True 1:1 Per-Monitor Fullscreen Capture Overlays:** Multi-monitor setups now open one native `fullscreen_on_monitor` overlay per display cropped 1:1 to that monitor's exact portal region — eliminating horizontal/vertical squishing on Wayland — with cross-monitor session closing (`Esc` / right-click / selection), per-monitor hover highlighting, `Enter` for active monitor, and `Shift+Enter` for all monitors combined.
+- **Cold-Reboot-Proof `Print` Shortcut on Ubuntu GNOME:** Native host GNOME installs now register `veloshot capture` and `veloshot history` directly via `gsd-media-keys` (`gsettings` `custom-keybindings`) — avoiding the cold-boot race in `xdg-desktop-portal-gnome` / GNOME 50 where `GrabAccelerators` silently returns `action_id = 0` before `gnome-shell` finishes initializing — automatically migrating existing `v0.2.0` portal bindings, syncing custom keybinding executable paths on startup, removing conflicting portal entries, and streamlining native GNOME Preferences to 3 rows with inline apply buttons.
+- **Wayland Overlay Focus & Stale-Overlay Cleanup on `Print` Shortcut:** Forwarded the caller's Wayland activation token (`activation-token` / `XDG_ACTIVATION_TOKEN` / `DESKTOP_STARTUP_ID`) asynchronously onto the capture overlay window (`set_startup_id`) and closed any pre-existing capture overlay before opening a new one so `Print` via `gsd-media-keys` reliably raises and focuses the overlay above active windows instead of opening behind them.
+- **Wayland Portal `WindowIdentifier`, Focus Waiting & Retry Fallback:** Enabled `ashpd` `gtk4` integration to export real Wayland/X11 parent window handles for Screenshot and `GlobalShortcuts` portal dialogs, waited for active window focus before requesting permission (adding a **Try again** button and main-window fallback when launched without arguments), improved descriptive portal error logging (`Other` / code 2 / `AccessDenied`), and skipped `register_host_app` inside strict Snap confinement to eliminate `Registry.Register` AppArmor denials.
+- **Hardened `GlobalShortcuts` Portal for Strict Snap Packages:** Added a 10s post-boot settle re-bind plus automatic `Session::Closed` recovery so Snap builds reliably re-arm `Print` even if autostart races desktop initialization or the portal restarts.
+- **Snap App Launcher Integration:** Added `desktop: usr/share/applications/io.github.konnospb.VeloShot.desktop` to `snap/snapcraft.yaml` and rewrote the Snap desktop entry `Icon` to `${SNAP}/meta/gui/icon.svg` so `snapd` exports VeloShot cleanly with its icon into the GNOME App Launcher.
+- **Reliable `./install-local.sh` Daemon Restart:** Waits cleanly for the previous `veloshot daemon` process to exit before relaunching and starts the new daemon in a clean user systemd unit (`systemd-run --user`, with `env -u SNAP ...` fallback) so terminals inside Snap IDEs never pollute the daemon environment or race over D-Bus name ownership.
 
 ## [0.2.0] - 2026-12-06
 
