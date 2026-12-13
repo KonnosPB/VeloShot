@@ -344,8 +344,33 @@ pub fn open_carousel(state: AppState) {
     }
     toast_overlay.set_child(Some(&backdrop));
 
-    // Async background preloader for neighbor preview textures (zero main-thread decode hitch)
+    // Single reused worker on Tokio's blocking pool for neighbor preview preloading
+    let (preload_job_tx, preload_job_rx) =
+        async_channel::unbounded::<(String, std::path::PathBuf)>();
     let (preload_tx, preload_rx) = async_channel::unbounded::<(String, i32, i32, Vec<u8>)>();
+    {
+        let result_tx = preload_tx.clone();
+        crate::capture::tokio_runtime().spawn_blocking(move || {
+            while let Ok((id, path)) = preload_job_rx.recv_blocking() {
+                if result_tx.is_closed() {
+                    break;
+                }
+                if let Ok(dyn_img) = image::open(&path) {
+                    let rgba = dyn_img.to_rgba8();
+                    let w = rgba.width() as i32;
+                    let h = rgba.height() as i32;
+                    if w > 0
+                        && h > 0
+                        && result_tx
+                            .send_blocking((id, w, h, rgba.into_raw()))
+                            .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        });
+    }
     {
         let cstate_preload = Rc::clone(&cstate);
         glib::spawn_future_local(async move {
@@ -379,7 +404,7 @@ pub fn open_carousel(state: AppState) {
         let preview_card = preview_card.clone();
         let preview_canvas = preview_canvas.clone();
         let last_preview_index = Rc::clone(&last_preview_index);
-        let preload_tx = preload_tx.clone();
+        let preload_job_tx = preload_job_tx.clone();
         let copy_btn = copy_btn.clone();
         let edit_btn = edit_btn.clone();
         let save_btn = save_btn.clone();
@@ -399,7 +424,7 @@ pub fn open_carousel(state: AppState) {
                 preview_canvas.set_preview(&item.id, tex, dir);
                 last_preview_index.set(Some(sel));
                 preview_card.set_visible(true);
-                schedule_neighbor_preloads(&mut st, &store, &preload_tx);
+                schedule_neighbor_preloads(&mut st, &store, &preload_job_tx);
             } else {
                 date_lbl.set_text(tr("Verlauf", "History"));
                 counter_lbl.set_text(tr(
@@ -766,8 +791,10 @@ pub fn open_carousel(state: AppState) {
     }
     {
         let flip_css = flip_css.clone();
+        let preload_job_tx_close = preload_job_tx.clone();
         let preload_tx_close = preload_tx.clone();
         window.connect_destroy(move |_| {
+            preload_job_tx_close.close();
             preload_tx_close.close();
             if let Some(display) = gdk::Display::default() {
                 gtk4::style_context_remove_provider_for_display(&display, &flip_css);
@@ -1172,44 +1199,28 @@ fn compute_preview_glide_px(axis_len: f32) -> f32 {
 fn schedule_neighbor_preloads(
     st: &mut CarouselState,
     store: &crate::history::HistoryStore,
-    tx: &async_channel::Sender<(String, i32, i32, Vec<u8>)>,
+    job_tx: &async_channel::Sender<(String, std::path::PathBuf)>,
 ) {
-    if st.items.len() <= 1 {
+    if st.items.len() <= 1 || job_tx.is_closed() {
         return;
     }
     let len = st.items.len() as isize;
     let sel = st.selected as isize;
-    let mut jobs = Vec::new();
     for offset in [-1_isize, 1, -2, 2] {
         let idx = sel + offset;
         if idx >= 0 && idx < len {
             let item = &st.items[idx as usize];
             if !st.preview_cache.contains_key(&item.id)
                 && st.preview_loading.insert(item.id.clone())
+                && job_tx
+                    .try_send((item.id.clone(), store.image_path(item)))
+                    .is_err()
             {
-                jobs.push((item.id.clone(), store.image_path(item)));
-            }
-        }
-    }
-    if jobs.is_empty() {
-        return;
-    }
-    let tx = tx.clone();
-    std::thread::spawn(move || {
-        for (id, path) in jobs {
-            if tx.is_closed() {
+                st.preview_loading.remove(&item.id);
                 break;
             }
-            if let Ok(dyn_img) = image::open(&path) {
-                let rgba = dyn_img.to_rgba8();
-                let w = rgba.width() as i32;
-                let h = rgba.height() as i32;
-                if w > 0 && h > 0 && tx.send_blocking((id, w, h, rgba.into_raw())).is_err() {
-                    break;
-                }
-            }
         }
-    });
+    }
 }
 
 fn compute_contain_rect(
