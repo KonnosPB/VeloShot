@@ -37,6 +37,15 @@ fn non_empty_trimmed(raw: Option<String>) -> Option<String> {
     raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
+fn extract_activation_token_from_env() -> Option<String> {
+    for var in ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"] {
+        if let Some(tok) = non_empty_trimmed(env::var(var).ok()) {
+            return Some(tok);
+        }
+    }
+    None
+}
+
 fn extract_activation_token_from_cmdline(cmdline: &gio::ApplicationCommandLine) -> Option<String> {
     if let Some(data) = cmdline.platform_data() {
         let dict = glib::VariantDict::new(Some(&data));
@@ -210,6 +219,7 @@ fn main() -> ExitCode {
                 IpcRequest {
                     command: IpcCommand::Quit,
                     enable_log: log_enabled,
+                    activation_token: None,
                 },
             );
             return ExitCode::SUCCESS;
@@ -230,6 +240,7 @@ fn main() -> ExitCode {
             IpcRequest {
                 command: parsed_req.command,
                 enable_log: log_enabled,
+                activation_token: extract_activation_token_from_env(),
             },
         ) {
             return ExitCode::SUCCESS;
@@ -386,7 +397,7 @@ fn main() -> ExitCode {
                             &app_ipc,
                             &hold_ipc,
                             Some(&sock),
-                            None,
+                            req.activation_token,
                         ) {
                             break;
                         }

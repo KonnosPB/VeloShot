@@ -15,10 +15,11 @@ use std::thread;
 use std::time::Duration;
 
 /// CLI command forwarded over the Snap single-instance Unix socket.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IpcRequest {
     pub command: IpcCommand,
     pub enable_log: bool,
+    pub activation_token: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +37,7 @@ pub enum IpcCommand {
     Quit,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliAction {
     Help,
     Version,
@@ -136,11 +137,20 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliAction, String> {
     Ok(CliAction::Run(IpcRequest {
         command,
         enable_log,
+        activation_token: None,
     }))
 }
 
+fn sanitize_activation_token(raw: Option<String>) -> Option<String> {
+    let trimmed = raw?.trim().to_string();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    Some(trimmed)
+}
+
 impl IpcCommand {
-    fn format_wire(self, enable_log: bool) -> String {
+    fn format_wire(self, enable_log: bool, activation_token: Option<&str>) -> String {
         let mut out = match self {
             Self::Capture => "capture".to_string(),
             Self::CaptureDelayed {
@@ -164,6 +174,10 @@ impl IpcCommand {
         };
         if enable_log {
             out.push_str(" --log");
+        }
+        if let Some(tok) = sanitize_activation_token(activation_token.map(str::to_string)) {
+            out.push_str(" --token=");
+            out.push_str(&tok);
         }
         out.push('\n');
         out
@@ -212,7 +226,9 @@ pub fn try_send_request(socket_path: &Path, req: IpcRequest) -> bool {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
 
-    let line = req.command.format_wire(req.enable_log);
+    let line = req
+        .command
+        .format_wire(req.enable_log, req.activation_token.as_deref());
     if stream.write_all(line.as_bytes()).is_err() || stream.flush().is_err() {
         return false;
     }
@@ -282,10 +298,18 @@ fn parse_wire_line(line: &str) -> Option<IpcRequest> {
     let head = parts.next()?;
     let rest: Vec<&str> = parts.collect();
     let enable_log = rest.contains(&"--log");
+    let activation_token = rest
+        .iter()
+        .find_map(|p| p.strip_prefix("--token="))
+        .and_then(|v| sanitize_activation_token(Some(v.to_string())));
     let command = match head {
         "capture" => IpcCommand::Capture,
         "capture-delayed" => {
-            let secs = rest.first()?.parse::<u64>().ok()?;
+            let secs = rest
+                .iter()
+                .find(|arg| !arg.starts_with("--"))?
+                .parse::<u64>()
+                .ok()?;
             let fullscreen = if rest.contains(&"fullscreen") {
                 Some(true)
             } else if rest.contains(&"region") {
@@ -309,6 +333,7 @@ fn parse_wire_line(line: &str) -> Option<IpcRequest> {
     Some(IpcRequest {
         command,
         enable_log,
+        activation_token,
     })
 }
 
@@ -345,6 +370,7 @@ mod tests {
             IpcRequest {
                 command: IpcCommand::Capture,
                 enable_log: false,
+                activation_token: None,
             }
         ));
 
@@ -355,11 +381,13 @@ mod tests {
             IpcRequest {
                 command: IpcCommand::History,
                 enable_log: true,
+                activation_token: None,
             }
         ));
         let received = rx.recv_blocking().expect("receive history");
         assert_eq!(received.command, IpcCommand::History);
         assert!(received.enable_log);
+        assert_eq!(received.activation_token, None);
 
         assert!(try_send_request(
             &sock,
@@ -369,6 +397,7 @@ mod tests {
                     fullscreen: Some(true),
                 },
                 enable_log: false,
+                activation_token: None,
             }
         ));
         let delayed = rx.recv_blocking().expect("receive delayed capture");
@@ -380,12 +409,43 @@ mod tests {
             }
         );
         assert!(!delayed.enable_log);
+        assert_eq!(delayed.activation_token, None);
+
+        // Activation token forwarding: valid token preserved; invalid tokens stripped to None
+        assert!(try_send_request(
+            &sock,
+            IpcRequest {
+                command: IpcCommand::Capture,
+                enable_log: false,
+                activation_token: Some("  xdg-act-123_ABC  ".to_string()),
+            }
+        ));
+        let with_tok = rx.recv_blocking().expect("receive capture with token");
+        assert_eq!(with_tok.command, IpcCommand::Capture);
+        assert_eq!(
+            with_tok.activation_token.as_deref(),
+            Some("xdg-act-123_ABC")
+        );
+
+        for invalid in ["bad token", "line1\nline2", "   ", "\t"] {
+            assert!(try_send_request(
+                &sock,
+                IpcRequest {
+                    command: IpcCommand::Capture,
+                    enable_log: false,
+                    activation_token: Some(invalid.to_string()),
+                }
+            ));
+            let stripped = rx.recv_blocking().expect("receive capture stripped token");
+            assert_eq!(stripped.activation_token, None);
+        }
 
         assert!(try_send_request(
             &sock,
             IpcRequest {
                 command: IpcCommand::Quit,
                 enable_log: false,
+                activation_token: None,
             }
         ));
         let quit_req = rx.recv_blocking().expect("receive quit");
@@ -404,6 +464,7 @@ mod tests {
             Ok(CliAction::Run(IpcRequest {
                 command: IpcCommand::Capture,
                 enable_log: false,
+                activation_token: None,
             }))
         );
         assert_eq!(
@@ -414,6 +475,7 @@ mod tests {
                     fullscreen: None,
                 },
                 enable_log: false,
+                activation_token: None,
             }))
         );
         assert_eq!(
@@ -424,6 +486,7 @@ mod tests {
                     fullscreen: Some(true),
                 },
                 enable_log: true,
+                activation_token: None,
             }))
         );
         assert_eq!(
@@ -434,6 +497,7 @@ mod tests {
                     fullscreen: Some(false),
                 },
                 enable_log: false,
+                activation_token: None,
             }))
         );
         assert!(parse_cli_args(&to_vec(&["capture", "--delay", "abc"])).is_err());
