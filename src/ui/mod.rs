@@ -93,7 +93,7 @@ pub fn install_css() {
             background-color: #1c1c22;
             border: 1px solid rgba(255, 255, 255, 0.14);
             border-radius: 18px;
-            box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 12px 36px rgba(0, 0, 0, 0.45);
             color: #f3f4f6;
             transition: opacity 220ms ease, transform 260ms cubic-bezier(0.16, 1.0, 0.3, 1.0);
         }
@@ -134,8 +134,64 @@ pub fn install_css() {
             background-color: #181a21;
             border: 1px solid rgba(255, 255, 255, 0.14);
             border-radius: 18px;
-            box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55);
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 16px 48px rgba(0, 0, 0, 0.55);
             padding: 14px;
+        }
+        button.carousel-action-btn {
+            min-width: 52px;
+            min-height: 46px;
+            padding: 7px 11px;
+            border-radius: 13px;
+            background-color: rgba(255, 255, 255, 0.06);
+            border: 1px solid rgba(255, 255, 255, 0.11);
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+            transition: background-color 150ms ease, border-color 150ms ease, box-shadow 160ms ease, transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+        }
+        button.carousel-action-btn:hover {
+            background-color: rgba(255, 255, 255, 0.13);
+            border-color: rgba(110, 168, 254, 0.45);
+            transform: translateY(-2px) scale(1.05);
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 6px 16px rgba(0, 0, 0, 0.35);
+        }
+        button.carousel-action-btn:active {
+            transform: translateY(0px) scale(0.94);
+        }
+        button.carousel-action-primary {
+            background-color: rgba(53, 132, 228, 0.22);
+            border-color: rgba(110, 168, 254, 0.55);
+            box-shadow: inset 0 1px 0 rgba(160, 204, 255, 0.24), 0 4px 14px rgba(53, 132, 228, 0.22);
+        }
+        button.carousel-action-primary:hover {
+            background-color: rgba(53, 132, 228, 0.34);
+            border-color: rgba(110, 168, 254, 0.80);
+        }
+        button.carousel-action-danger {
+            background-color: rgba(224, 108, 117, 0.14);
+            border-color: rgba(224, 108, 117, 0.34);
+        }
+        button.carousel-action-danger:hover {
+            background-color: rgba(224, 108, 117, 0.28);
+            border-color: rgba(224, 108, 117, 0.72);
+        }
+        button.carousel-close-btn {
+            min-width: 42px;
+            min-height: 42px;
+            padding: 6px;
+            border-radius: 999px;
+        }
+        .carousel-keycap {
+            font-size: 11px;
+            font-weight: 600;
+            font-family: monospace;
+            padding: 1px 6px;
+            border-radius: 5px;
+            background-color: rgba(255, 255, 255, 0.08);
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            color: rgba(243, 244, 246, 0.86);
+        }
+        .carousel-hint-label {
+            font-size: 11px;
+            color: rgba(243, 244, 246, 0.62);
         }
         .carousel-date {
             font-size: 22px;
@@ -171,6 +227,7 @@ pub fn install_css() {
             min-height: 26px;
             padding-top: 2px;
             padding-bottom: 2px;
+            border-radius: 8px;
         }
         .editor-subbar spinbutton > button {
             min-width: 24px;
@@ -189,13 +246,20 @@ pub fn install_css() {
             border: 1.5px solid rgba(255, 255, 255, 0.45);
         }
         .editor-canvas-frame {
-            background-color: #1c1c20;
+            background-color: #13151b;
+        }
+        .editor-canvas-stage {
+            box-shadow: 0 18px 48px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.10);
+        }
+        .editor-sidebar-sep {
+            min-height: 1px;
+            background-color: rgba(255, 255, 255, 0.10);
         }
         .capture-toolbar {
             background-color: rgba(20, 22, 28, 0.84);
             border: 1px solid rgba(255, 255, 255, 0.16);
             border-radius: 18px;
-            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.50);
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 10px 30px rgba(0, 0, 0, 0.50);
             color: #f3f4f6;
             padding: 10px 14px;
             transition: transform 340ms cubic-bezier(0.22, 1.0, 0.36, 1.0), opacity 180ms ease;
@@ -226,52 +290,92 @@ pub fn install_css() {
         }
         button.tool-icon-btn,
         togglebutton.tool-icon-btn {
-            min-width: 44px;
-            min-height: 42px;
-            padding: 6px 8px;
-            transition: background-color 140ms ease, transform 120ms ease;
+            min-width: 36px;
+            min-height: 34px;
+            padding: 3px;
+            background-color: transparent;
+            border: 1px solid transparent;
+            border-radius: 9px;
+            transition: background-color 140ms ease, border-color 140ms ease, box-shadow 150ms ease, transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
         }
         .tool-icon-btn.tool-size-small,
         .linked > .tool-icon-btn.tool-size-small {
-            min-width: 30px;
-            min-height: 30px;
-            padding: 3px 5px;
+            min-width: 28px;
+            min-height: 26px;
+            padding: 3px;
         }
         .tool-icon-btn.tool-size-medium,
         .linked > .tool-icon-btn.tool-size-medium {
-            min-width: 44px;
-            min-height: 42px;
-            padding: 6px 8px;
+            min-width: 36px;
+            min-height: 34px;
+            padding: 3px;
         }
         .tool-icon-btn.tool-size-large,
         .linked > .tool-icon-btn.tool-size-large {
-            min-width: 60px;
-            min-height: 56px;
-            padding: 10px 12px;
+            min-width: 46px;
+            min-height: 44px;
+            padding: 4px;
+        }
+        button.tool-icon-btn:hover,
+        togglebutton.tool-icon-btn:hover {
+            background-color: rgba(255, 255, 255, 0.08);
+            border-color: rgba(255, 255, 255, 0.13);
+            transform: scale(1.05);
+        }
+        button.tool-icon-btn:active,
+        togglebutton.tool-icon-btn:active {
+            transform: scale(0.95);
+        }
+        togglebutton.tool-icon-btn:checked {
+            background-color: rgba(110, 168, 254, 0.18);
+            border-color: rgba(110, 168, 254, 0.55);
+            box-shadow: inset 3px 0 0 #6ea8fe, 0 2px 8px rgba(53, 132, 228, 0.22);
+        }
+        button.editor-bar-btn {
+            background-color: transparent;
+            border: 1px solid transparent;
+            border-radius: 9px;
+            transition: background-color 140ms ease, border-color 140ms ease, box-shadow 150ms ease, transform 120ms ease;
+        }
+        button.editor-bar-btn:hover {
+            background-color: rgba(255, 255, 255, 0.09);
+            border-color: rgba(255, 255, 255, 0.14);
+        }
+        button.editor-bar-btn:active {
+            transform: scale(0.95);
+        }
+        button.editor-bar-btn.editor-bar-apply {
+            background-color: rgba(88, 196, 154, 0.18);
+            border-color: rgba(88, 196, 154, 0.52);
+            box-shadow: inset 0 1px 0 rgba(160, 240, 208, 0.18);
+        }
+        button.editor-bar-btn.editor-bar-apply:hover {
+            background-color: rgba(88, 196, 154, 0.30);
+            border-color: rgba(88, 196, 154, 0.78);
         }
         .editor-bar-btn.tool-size-small,
         .linked > .editor-bar-btn.tool-size-small {
             min-width: 28px;
-            min-height: 28px;
+            min-height: 26px;
             padding: 3px 5px;
         }
         .editor-bar-btn.tool-size-medium,
         .linked > .editor-bar-btn.tool-size-medium {
-            min-width: 36px;
-            min-height: 36px;
-            padding: 5px 8px;
+            min-width: 32px;
+            min-height: 30px;
+            padding: 3px 6px;
         }
         .editor-bar-btn.tool-size-large,
         .linked > .editor-bar-btn.tool-size-large {
-            min-width: 48px;
-            min-height: 46px;
-            padding: 8px 11px;
+            min-width: 40px;
+            min-height: 38px;
+            padding: 4px 8px;
         }
-        button.tool-icon-btn:hover {
-            transform: scale(1.06);
-        }
-        button.tool-icon-btn:active {
-            transform: scale(0.95);
+        button.copy-success-flash,
+        button.copy-success-flash:hover {
+            background-color: rgba(88, 196, 154, 0.26);
+            border-color: rgba(88, 196, 154, 0.80);
+            box-shadow: inset 0 1px 0 rgba(180, 250, 220, 0.28), 0 0 14px rgba(88, 196, 154, 0.35);
         }
         .editor-sidebar {
             transition: opacity 200ms ease, transform 220ms cubic-bezier(0.16, 1.0, 0.3, 1.0);
@@ -284,7 +388,7 @@ pub fn install_css() {
             background-color: rgba(20, 22, 28, 0.90);
             border: 1px solid rgba(255, 255, 255, 0.16);
             border-radius: 18px;
-            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.50);
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 10px 30px rgba(0, 0, 0, 0.50);
             color: #f3f4f6;
             padding: 14px 20px;
         }
@@ -359,6 +463,28 @@ pub fn install_css() {
 /// Creates an `adw::Toast` with Pango markup characters safely escaped.
 pub fn plain_toast(message: &str) -> adw::Toast {
     adw::Toast::new(&gtk4::glib::markup_escape_text(message))
+}
+
+/// Briefly morphs a copy button to an emerald checkmark icon + glow for 900 ms.
+pub fn flash_copy_feedback(
+    btn: &gtk4::Button,
+    flash_gen: &Rc<Cell<u64>>,
+    normal_icon: &'static str,
+    pixel_size: i32,
+) {
+    let next = flash_gen.get().wrapping_add(1);
+    flash_gen.set(next);
+    btn.add_css_class("copy-success-flash");
+    btn.set_child(Some(&icons::icon_image("jas-apply", pixel_size)));
+
+    let btn_restore = btn.clone();
+    let gen_restore = Rc::clone(flash_gen);
+    glib::timeout_add_local_once(std::time::Duration::from_millis(900), move || {
+        if gen_restore.get() == next {
+            btn_restore.remove_css_class("copy-success-flash");
+            btn_restore.set_child(Some(&icons::icon_image(normal_icon, pixel_size)));
+        }
+    });
 }
 
 const PERMISSION_WINDOW_NAME: &str = "veloshot-permission-window";

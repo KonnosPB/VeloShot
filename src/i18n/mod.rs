@@ -426,6 +426,10 @@ mod tests {
         "Choose whether delayed capture opens region selection or saves fullscreen immediately",
         "Text color for text & speech bubbles",
         "Try again",
+        "Browse",
+        "Copy",
+        "Edit",
+        "Delete",
     ];
 
     #[test]

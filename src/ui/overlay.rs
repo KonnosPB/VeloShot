@@ -803,7 +803,7 @@ pub fn open_region_overlay_with_token(
         toolbar.append(&flip_btn);
 
         let cancel_btn = gtk4::Button::builder()
-            .child(&icons::icon_image("window-close-symbolic", 24))
+            .child(&icons::icon_image("jas-close", 24))
             .tooltip_text(tr("Abbrechen (Esc)", "Cancel (Esc)"))
             .css_classes(["flat"])
             .build();

@@ -1477,6 +1477,10 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
             "Prøv på nytt",
             "Yritä uudelleen",
         ),
+        "Browse" => pick(lang, "Bläddra", "Gennemse", "Bla", "Selaa"),
+        "Copy" => pick(lang, "Kopiera", "Kopiér", "Kopier", "Kopioi"),
+        "Edit" => pick(lang, "Redigera", "Rediger", "Rediger", "Muokkaa"),
+        "Delete" => pick(lang, "Ta bort", "Slet", "Slett", "Poista"),
 
         _ => None,
     }
