@@ -5,7 +5,7 @@ All notable changes to **VeloShot** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.5] - 2026-12-13
 
 ### Changed
 - **Unified Two-Tone UI Polish & Tactile Feedback:** Streamlined editor sidebar and header buttons to compact flat two-tone styling with subtle group dividers and a left accent strip on the active tool, gave the editor canvas a darker atelier backdrop with drop shadow, upgraded zoom/close/settings icons to full duotone SVGs (`jas-zoom-in`, `jas-zoom-out`, `jas-close`), enlarged the carousel dock buttons in a tinted two-tone glass style with emerald checkmark copy micro-feedback, added smooth thumbnail hover-lift & active glow halo, and added subtle keycap shortcut hints (localized in all 17 languages).

@@ -20,6 +20,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.2.5" date="2026-12-13">
+      <description>
+        <p>Überarbeitetes Zweifarben-UI-Design mit flacher, randloser Kopf- und Seitenleiste, abgerundeten Kachel-Farbwählern in allen Popovers, vergrößerten Karussell-Aktionsbuttons mit grünem Kopier-Feedback und Tastaturhinweisen sowie einem neuen bernstein-orangenen Kamera-Silhouetten-Tray-Icon.</p>
+      </description>
+    </release>
     <release version="0.2.4" date="2026-12-13">
       <description>
         <p>Weiterleitung von Wayland-Aktivierungstokens (XDG_ACTIVATION_TOKEN / DESKTOP_STARTUP_ID) über den privaten Snap-IPC-Socket, damit Aufnahme-Overlays im Snap-Modus zuverlässig im Vordergrund fokussiert werden.</p>
