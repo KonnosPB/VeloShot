@@ -287,9 +287,9 @@ fn render_countdown_tray_icon(size: i32, secs: u64) -> Icon {
         let _ = cr.paint();
         cr.set_operator(cairo::Operator::Over);
 
-        // Warm coral/orange rounded squircle badge (#e05d38) for immediate visibility
+        // Vibrant crimson rounded squircle badge (#e03131) to stand out clearly during countdown
         draw_rounded_rect(&cr, 0.0, 0.0, s, s, s * 0.22);
-        cr.set_source_rgba(0.878, 0.365, 0.220, 1.0);
+        cr.set_source_rgba(0.878, 0.192, 0.192, 1.0);
         let _ = cr.fill();
 
         let text = secs.to_string();
@@ -351,8 +351,9 @@ fn cairo_surface_to_tray_icon(surface: &mut cairo::ImageSurface, size: i32) -> I
     }
 }
 
-/// Renders the branded VeloShot camera-silhouette tray icon (`#4799ff` → `#5b46d6` gradient body,
-/// crisp white aperture lens ring with dark glass glint, and vivid `#ff8a2b` shutter dot).
+/// Renders the branded VeloShot camera-silhouette tray icon (`#ff9a3c` → `#e8590c` warm
+/// amber-orange to coral gradient, crisp white aperture lens ring with dark glass glint,
+/// and bright `#fff7e6` flash LED dot).
 fn render_branded_tray_icon(size: i32) -> Icon {
     let s = size as f64;
     let mut surface =
@@ -407,25 +408,25 @@ fn render_branded_tray_icon(size: i32) -> Icon {
         cr.close_path();
 
         let grad = cairo::LinearGradient::new(s * 0.07, s * 0.14, s * 0.93, s * 0.88);
-        grad.add_color_stop_rgba(0.0, 0.278, 0.600, 1.0, 1.0); // #4799ff
-        grad.add_color_stop_rgba(1.0, 0.357, 0.275, 0.839, 1.0); // #5b46d6
+        grad.add_color_stop_rgba(0.0, 1.0, 0.604, 0.235, 1.0); // #ff9a3c
+        grad.add_color_stop_rgba(1.0, 0.910, 0.349, 0.047, 1.0); // #e8590c
         let _ = cr.set_source(&grad);
         let _ = cr.fill_preserve();
 
         // Subtle specular outline so the silhouette separates cleanly on both dark & light panels
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.26);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.30);
         cr.set_line_width((s * 0.032).max(0.8));
         let _ = cr.stroke();
 
-        // Centered camera lens (dark glass + subtle blue iris + glint + crisp white ring)
+        // Centered camera lens (warm obsidian glass + subtle amber iris + glint + crisp white ring)
         let cx = s * 0.50;
         let cy = s * 0.565;
         cr.arc(cx, cy, s * 0.215, 0.0, std::f64::consts::TAU);
-        cr.set_source_rgba(0.071, 0.094, 0.180, 0.86);
+        cr.set_source_rgba(0.094, 0.078, 0.125, 0.88);
         let _ = cr.fill();
 
         cr.arc(cx, cy, s * 0.105, 0.0, std::f64::consts::TAU);
-        cr.set_source_rgba(0.431, 0.659, 0.996, 0.45);
+        cr.set_source_rgba(1.0, 0.753, 0.471, 0.42);
         let _ = cr.fill();
 
         cr.arc(
@@ -443,7 +444,7 @@ fn render_branded_tray_icon(size: i32) -> Icon {
         cr.set_line_width((s * 0.082).max(1.8));
         let _ = cr.stroke();
 
-        // Warm orange flash / shutter accent dot (#ff8a2b)
+        // Bright cream-white flash LED / shutter accent dot (#fff7e6)
         cr.arc(
             s * 0.79,
             s * 0.375,
@@ -451,7 +452,7 @@ fn render_branded_tray_icon(size: i32) -> Icon {
             0.0,
             std::f64::consts::TAU,
         );
-        cr.set_source_rgba(1.0, 0.541, 0.169, 1.0);
+        cr.set_source_rgba(1.0, 0.969, 0.902, 0.96);
         let _ = cr.fill();
     }
 
@@ -667,31 +668,31 @@ mod tests {
                 &icon.data[off..off + 4]
             };
 
-            // Top viewfinder prism pixel is opaque blue/indigo
+            // Top viewfinder prism pixel is opaque warm amber-orange
             let prism = px_at(w / 2, (expected as f64 * 0.20).round() as usize);
             assert_eq!(prism[0], 255);
-            assert!(prism[3] > 150);
+            assert!(prism[1] > 200 && prism[3] < 110);
 
-            // Camera body pixel left of lens is opaque blue/indigo
+            // Camera body pixel left of lens is opaque warm amber-orange
             let body = px_at(
                 (expected as f64 * 0.18).round() as usize,
                 (expected as f64 * 0.565).round() as usize,
             );
             assert_eq!(body[0], 255);
-            assert!(body[3] > 150);
+            assert!(body[1] > 200 && body[3] < 110);
 
             // White outer lens ring pixel is crisp white
             let lens_ring = px_at(w / 2, (expected as f64 * 0.355).round() as usize);
             assert_eq!(lens_ring[0], 255);
             assert!(lens_ring[1] > 180 && lens_ring[2] > 180 && lens_ring[3] > 180);
 
-            // Warm orange shutter / flash accent dot is opaque orange (#ff8a2b)
+            // Bright cream-white flash LED dot (#fff7e6)
             let shutter = px_at(
                 (expected as f64 * 0.79).round() as usize,
                 (expected as f64 * 0.375).round() as usize,
             );
             assert_eq!(shutter[0], 255);
-            assert!(shutter[1] > 190 && shutter[3] < 120);
+            assert!(shutter[1] > 220 && shutter[2] > 205 && shutter[3] > 180);
         }
     }
 

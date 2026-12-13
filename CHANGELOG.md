@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Unified Two-Tone UI Polish & Tactile Feedback:** Streamlined editor sidebar and header buttons to compact flat two-tone styling with subtle group dividers and a left accent strip on the active tool, gave the editor canvas a darker atelier backdrop with drop shadow, upgraded zoom/close/settings icons to full duotone SVGs (`jas-zoom-in`, `jas-zoom-out`, `jas-close`), enlarged the carousel dock buttons in a tinted two-tone glass style with emerald checkmark copy micro-feedback, added smooth thumbnail hover-lift & active glow halo, and added subtle keycap shortcut hints (localized in all 17 languages).
-- **Branded Camera-Silhouette Tray Icon:** Redesigned the StatusNotifierItem tray icon into a distinctive camera silhouette in VeloShot's `#4799ff` → `#5b46d6` gradient with a top viewfinder prism, crisp white aperture lens ring, and vivid `#ff8a2b` shutter accent dot for immediate panel recognition at 22×22 px and above.
+- **Branded Camera-Silhouette Tray Icon:** Redesigned the StatusNotifierItem tray icon into a distinctive camera silhouette in a warm amber-orange to coral (`#ff9a3c` → `#e8590c`) gradient with a top viewfinder prism, crisp white aperture lens ring, and bright `#fff7e6` flash dot (with a `#e03131` crimson countdown badge) for immediate panel recognition at 22×22 px and above.
 
 ## [0.2.4] - 2026-12-13
 
