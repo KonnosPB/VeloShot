@@ -8,12 +8,11 @@ pub mod overlay;
 pub mod preferences;
 
 use std::cell::{Cell, RefCell};
+use std::f64::consts::{FRAC_PI_2, TAU};
 use std::rc::Rc;
+use std::time::Instant;
 
-use gtk4::{
-    CssProvider, STYLE_PROVIDER_PRIORITY_APPLICATION, gdk, glib,
-    prelude::{BoxExt, ButtonExt, GtkApplicationExt, GtkWindowExt, WidgetExt},
-};
+use gtk4::{CssProvider, STYLE_PROVIDER_PRIORITY_APPLICATION, cairo, gdk, glib, prelude::*};
 use libadwaita as adw;
 
 use crate::capture::CaptureError;
@@ -198,6 +197,31 @@ pub fn install_css() {
             font-weight: 700;
             color: #ffffff;
             letter-spacing: 0.3px;
+            font-variant-numeric: tabular-nums;
+        }
+        .carousel-page-badge {
+            background-color: rgba(20, 22, 28, 0.78);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            border-radius: 999px;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 8px 24px rgba(0, 0, 0, 0.42);
+            padding: 5px 22px;
+        }
+        .carousel-page-current {
+            font-size: 28px;
+            font-weight: 800;
+            color: #6ea8fe;
+            font-variant-numeric: tabular-nums;
+            letter-spacing: 0.4px;
+        }
+        .carousel-page-sep {
+            font-size: 22px;
+            font-weight: 600;
+            color: rgba(243, 244, 246, 0.42);
+        }
+        .carousel-page-total {
+            font-size: 22px;
+            font-weight: 700;
+            color: rgba(243, 244, 246, 0.84);
             font-variant-numeric: tabular-nums;
         }
         button.color-swatch {
@@ -425,23 +449,23 @@ pub fn install_css() {
             opacity: 0.0;
             transform: translateX(-18px);
         }
-        .countdown-pill {
-            background-color: rgba(20, 22, 28, 0.90);
+        button.countdown-cancel-chip {
+            background-color: rgba(20, 22, 28, 0.78);
             border: 1px solid rgba(255, 255, 255, 0.16);
-            border-radius: 18px;
-            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 10px 30px rgba(0, 0, 0, 0.50);
-            color: #f3f4f6;
-            padding: 14px 20px;
+            border-radius: 999px;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 6px 18px rgba(0, 0, 0, 0.42);
+            color: rgba(243, 244, 246, 0.90);
+            font-size: 12px;
+            font-weight: 600;
+            padding: 4px 14px;
+            min-height: 28px;
+            transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
         }
-        .countdown-digits {
-            font-size: 32px;
-            font-weight: 800;
-            font-variant-numeric: tabular-nums;
-            color: #6ea8fe;
-        }
-        .countdown-subtitle {
-            font-size: 13px;
-            color: rgba(243, 244, 246, 0.85);
+        button.countdown-cancel-chip:hover {
+            background-color: rgba(224, 49, 49, 0.85);
+            border-color: rgba(255, 168, 168, 0.65);
+            color: #ffffff;
+            transform: scale(1.04);
         }
         "#,
     );
@@ -897,7 +921,31 @@ pub fn trigger_interactive_capture(state: AppState) {
     });
 }
 
-/// Runs a live, cancelable countdown (`delay_secs`) with tray badge + floating pill, then captures.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CountdownBeatFrame {
+    scale: f64,
+    alpha: f64,
+    ring_progress: f64,
+}
+
+/// Computes the visual scale, opacity, and circular arc progress for one 1-second countdown beat.
+/// Starts large (`1.0x`) and shrinks smoothly down to `0.40x` across `progress` in `0.0..=1.0`.
+fn compute_countdown_beat_frame(progress: f64) -> CountdownBeatFrame {
+    let p = progress.clamp(0.0, 1.0);
+    let smooth = p * p * (3.0 - 2.0 * p);
+    let scale = 1.0 - 0.60 * smooth;
+    let fade = ((p - 0.25) / 0.75).clamp(0.0, 1.0);
+    let alpha = 1.0 - 0.82 * (fade * fade);
+    let ring_progress = 1.0 - p;
+    CountdownBeatFrame {
+        scale,
+        alpha,
+        ring_progress,
+    }
+}
+
+/// Runs a live, cancelable countdown (`delay_secs`) with a large shrinking top-right digit HUD
+/// and tray badge, then captures.
 pub fn trigger_delayed_capture(
     state: AppState,
     delay_secs: u64,
@@ -925,54 +973,165 @@ pub fn trigger_delayed_capture(
 
     let cancelled = Rc::new(Cell::new(false));
     let programmatic_close = Rc::new(Cell::new(false));
+    let beat_state = Rc::new(Cell::new((delay_secs, Instant::now())));
 
-    let digits_lbl = gtk4::Label::builder()
-        .label(delay_secs.to_string())
-        .css_classes(["countdown-digits"])
-        .width_chars(2)
-        .xalign(0.5)
-        .build();
-    let sub_lbl = gtk4::Label::builder()
-        .label(
-            tr("Aufnahme in {secs} s", "Capturing in {secs} s")
-                .replace("{secs}", &delay_secs.to_string()),
-        )
-        .css_classes(["countdown-subtitle"])
-        .xalign(0.0)
+    let digit_area = gtk4::DrawingArea::builder()
+        .content_width(200)
+        .content_height(200)
+        .halign(gtk4::Align::Center)
+        .can_target(false)
         .build();
 
-    let text_col = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .spacing(2)
-        .valign(gtk4::Align::Center)
-        .build();
-    text_col.append(&sub_lbl);
+    let beat_draw = Rc::clone(&beat_state);
+    digit_area.set_draw_func(move |_, cr, w, h| {
+        let (remaining, started_at) = beat_draw.get();
+        let p = started_at.elapsed().as_secs_f64().clamp(0.0, 1.0);
+        let frame = compute_countdown_beat_frame(p);
+
+        let _ = cr.save();
+        cr.translate(f64::from(w) * 0.5, f64::from(h) * 0.5);
+        cr.scale(frame.scale, frame.scale);
+
+        // Soft radial dark halo so digits stay legible over light or dark windows without boxing.
+        let halo = cairo::RadialGradient::new(0.0, 0.0, 18.0, 0.0, 0.0, 88.0);
+        halo.add_color_stop_rgba(
+            0.0,
+            14.0 / 255.0,
+            16.0 / 255.0,
+            22.0 / 255.0,
+            0.76 * frame.alpha,
+        );
+        halo.add_color_stop_rgba(
+            0.62,
+            14.0 / 255.0,
+            16.0 / 255.0,
+            22.0 / 255.0,
+            0.44 * frame.alpha,
+        );
+        halo.add_color_stop_rgba(1.0, 14.0 / 255.0, 16.0 / 255.0, 22.0 / 255.0, 0.0);
+        if cr.set_source(&halo).is_ok() {
+            cr.arc(0.0, 0.0, 88.0, 0.0, TAU);
+            let _ = cr.fill();
+        }
+
+        // Circular progress ring (faint track + draining amber/crimson arc).
+        let ring_r = 74.0;
+        cr.set_line_width(6.5);
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.14 * frame.alpha);
+        cr.arc(0.0, 0.0, ring_r, 0.0, TAU);
+        let _ = cr.stroke();
+
+        if frame.ring_progress > 0.005 {
+            if remaining <= 1 {
+                cr.set_source_rgba(0.94, 0.24, 0.24, 0.98 * frame.alpha);
+            } else {
+                cr.set_source_rgba(1.0, 0.60, 0.24, 0.95 * frame.alpha);
+            }
+            cr.arc(
+                0.0,
+                0.0,
+                ring_r,
+                -FRAC_PI_2,
+                -FRAC_PI_2 + TAU * frame.ring_progress,
+            );
+            let _ = cr.stroke();
+        }
+
+        // Huge bold digit centered inside the ring.
+        let text = remaining.to_string();
+        let font_size = if remaining >= 10 { 84.0 } else { 116.0 };
+        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+        cr.set_font_size(font_size);
+        if let Ok(ext) = cr.text_extents(&text) {
+            let tx = -(ext.x_bearing() + ext.width() * 0.5);
+            let ty = -(ext.y_bearing() + ext.height() * 0.5);
+            cr.move_to(tx, ty);
+            cr.text_path(&text);
+            cr.set_source_rgba(10.0 / 255.0, 12.0 / 255.0, 18.0 / 255.0, 0.88 * frame.alpha);
+            cr.set_line_width(7.0);
+            cr.set_line_join(cairo::LineJoin::Round);
+            let _ = cr.stroke_preserve();
+            cr.set_source_rgba(1.0, 1.0, 1.0, frame.alpha);
+            let _ = cr.fill();
+        }
+
+        let _ = cr.restore();
+    });
 
     let cancel_btn = gtk4::Button::builder()
         .label(tr("Abbrechen", "Cancel"))
-        .css_classes(["destructive-action", "pill"])
-        .valign(gtk4::Align::Center)
+        .tooltip_text("Esc")
+        .css_classes(["countdown-cancel-chip"])
+        .halign(gtk4::Align::Center)
         .build();
 
-    let pill = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Horizontal)
-        .spacing(14)
-        .valign(gtk4::Align::Center)
-        .css_classes(["countdown-pill"])
+    let corner_box = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(4)
+        .halign(gtk4::Align::End)
+        .valign(gtk4::Align::Start)
+        .margin_top(28)
+        .margin_end(36)
         .build();
-    pill.append(&icons::icon_image("jas-timer", 28));
-    pill.append(&digits_lbl);
-    pill.append(&text_col);
-    pill.append(&cancel_btn);
+    corner_box.append(&digit_area);
+    corner_box.append(&cancel_btn);
+
+    let hud_root = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    hud_root.append(&corner_box);
 
     let countdown_win = gtk4::Window::builder()
         .application(&state.app)
         .title(tr("Countdown — VeloShot", "Countdown — VeloShot"))
         .decorated(false)
-        .resizable(false)
+        .maximized(true)
         .css_classes(["overlay-window"])
-        .child(&pill)
+        .child(&hud_root)
         .build();
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct InputRect(i32, i32, i32, i32);
+
+    let last_input_rect: Rc<Cell<Option<InputRect>>> = Rc::new(Cell::new(None));
+    let cancel_tick = Rc::clone(&cancelled);
+    let prog_tick = Rc::clone(&programmatic_close);
+    let win_tick = countdown_win.clone();
+    let btn_tick = cancel_btn.clone();
+    digit_area.add_tick_callback(move |area, _| {
+        if cancel_tick.get() || prog_tick.get() {
+            return glib::ControlFlow::Break;
+        }
+        if let Some(surface) = win_tick.surface() {
+            let next_rect = btn_tick.compute_bounds(&win_tick).and_then(|b| {
+                let rw = b.width().ceil() as i32;
+                let rh = b.height().ceil() as i32;
+                if rw > 0 && rh > 0 {
+                    Some(InputRect(
+                        b.x().floor() as i32,
+                        b.y().floor() as i32,
+                        rw,
+                        rh,
+                    ))
+                } else {
+                    None
+                }
+            });
+            if last_input_rect.get() != next_rect {
+                last_input_rect.set(next_rect);
+                let region = cairo::Region::create();
+                if let Some(InputRect(rx, ry, rw, rh)) = next_rect {
+                    let _ = region.union_rectangle(&cairo::RectangleInt::new(rx, ry, rw, rh));
+                }
+                surface.set_input_region(&region);
+            }
+        }
+        area.queue_draw();
+        glib::ControlFlow::Continue
+    });
 
     let state_btn = state.clone();
     cancel_btn.connect_clicked(move |_| {
@@ -1016,11 +1175,8 @@ pub fn trigger_delayed_capture(
             if cancelled.get() {
                 break;
             }
-            digits_lbl.set_text(&remaining.to_string());
-            sub_lbl.set_text(
-                &tr("Aufnahme in {secs} s", "Capturing in {secs} s")
-                    .replace("{secs}", &remaining.to_string()),
-            );
+            beat_state.set((remaining, Instant::now()));
+            digit_area.queue_draw();
             state.tray.borrow().set_countdown(Some(remaining));
 
             for _ in 0..10 {
@@ -1043,7 +1199,7 @@ pub fn trigger_delayed_capture(
             return;
         }
 
-        // Allow GNOME Mutter to unmap the countdown pill cleanly before capturing.
+        // Allow GNOME Mutter to unmap the countdown HUD cleanly before capturing.
         gtk4::glib::timeout_future(std::time::Duration::from_millis(180)).await;
         if cancelled.get() {
             if let Some(win) = &parent_to_hide {
@@ -1081,5 +1237,33 @@ pub fn handle_captured_region(state: AppState, cropped: image::RgbaImage) {
             carousel::open_carousel(state);
         }
         AfterCaptureAction::CopyOnly => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn countdown_beat_frame_shrinks_and_drains_monotonically() {
+        let start = compute_countdown_beat_frame(0.0);
+        let mid = compute_countdown_beat_frame(0.5);
+        let end = compute_countdown_beat_frame(1.0);
+
+        assert!((start.scale - 1.0).abs() < 1e-6);
+        assert!((mid.scale - 0.70).abs() < 1e-6);
+        assert!((end.scale - 0.40).abs() < 1e-6);
+        assert!(start.scale > mid.scale && mid.scale > end.scale);
+
+        assert!((start.alpha - 1.0).abs() < 1e-6);
+        assert!(mid.alpha < start.alpha && end.alpha < mid.alpha);
+        assert!((end.alpha - 0.18).abs() < 1e-6);
+
+        assert!((start.ring_progress - 1.0).abs() < 1e-6);
+        assert!((mid.ring_progress - 0.5).abs() < 1e-6);
+        assert!(end.ring_progress.abs() < 1e-6);
+
+        assert_eq!(compute_countdown_beat_frame(-0.5), start);
+        assert_eq!(compute_countdown_beat_frame(1.5), end);
     }
 }

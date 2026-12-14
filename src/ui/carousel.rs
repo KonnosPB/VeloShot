@@ -212,7 +212,6 @@ pub fn open_carousel(state: AppState) {
         CarouselStyle::BellCurve => {
             let bell = BellCarouselCanvas::new(is_vert);
             bell.bind(&cstate, &state.store);
-            bell.add_css_class("carousel-preview-stage");
             bell.set_can_focus(true);
             bell.set_focusable(true);
             CarouselView::Bell { stage: bell }
@@ -225,7 +224,6 @@ pub fn open_carousel(state: AppState) {
                 .orientation(gtk4::Orientation::Vertical)
                 .hexpand(true)
                 .vexpand(true)
-                .css_classes(["carousel-preview-stage"])
                 .build();
 
             let hero = HeroMorphCanvas::new();
@@ -251,7 +249,6 @@ pub fn open_carousel(state: AppState) {
                 .orientation(gtk4::Orientation::Vertical)
                 .hexpand(true)
                 .vexpand(true)
-                .css_classes(["carousel-preview-stage"])
                 .build();
             let preview_card = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Vertical)
@@ -481,14 +478,49 @@ pub fn open_carousel(state: AppState) {
         dock.append(&footer);
     }
 
+    let page_current_lbl = gtk4::Label::builder()
+        .css_classes(["carousel-page-current"])
+        .build();
+    let page_sep_lbl = gtk4::Label::builder()
+        .label("/")
+        .css_classes(["carousel-page-sep"])
+        .build();
+    let page_total_lbl = gtk4::Label::builder()
+        .css_classes(["carousel-page-total"])
+        .build();
+    let page_badge = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(7)
+        .halign(gtk4::Align::Center)
+        .valign(gtk4::Align::Start)
+        .css_classes(["carousel-page-badge"])
+        .can_target(false)
+        .build();
+    page_badge.append(&page_current_lbl);
+    page_badge.append(&page_sep_lbl);
+    page_badge.append(&page_total_lbl);
+
     let stage_widget = view.stage_widget();
+    stage_widget.set_hexpand(true);
+    stage_widget.set_vexpand(true);
+
+    let stage_wrapper = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(8)
+        .hexpand(true)
+        .vexpand(true)
+        .css_classes(["carousel-preview-stage"])
+        .build();
+    stage_wrapper.append(&page_badge);
+    stage_wrapper.append(&stage_widget);
+
     match position {
         CarouselPosition::Top | CarouselPosition::Left => {
             content_frame.append(&dock);
-            content_frame.append(&stage_widget);
+            content_frame.append(&stage_wrapper);
         }
         CarouselPosition::Bottom | CarouselPosition::Right | CarouselPosition::Center => {
-            content_frame.append(&stage_widget);
+            content_frame.append(&stage_wrapper);
             content_frame.append(&dock);
         }
     }
@@ -556,6 +588,9 @@ pub fn open_carousel(state: AppState) {
     let update_ui_meta = {
         let cstate = Rc::clone(&cstate);
         let store = state.store.clone();
+        let page_badge = page_badge.clone();
+        let page_current_lbl = page_current_lbl.clone();
+        let page_total_lbl = page_total_lbl.clone();
         let counter_lbl = counter_lbl.clone();
         let date_lbl = date_lbl.clone();
         let view = view.clone();
@@ -571,8 +606,10 @@ pub fn open_carousel(state: AppState) {
             let sel = st.selected;
             if let Some(item) = st.current_item().cloned() {
                 let time_str = item.formatted_time();
-                let summary = format!("{} / {}  •  {}×{}", sel + 1, total, item.width, item.height);
-                counter_lbl.set_text(&summary);
+                page_current_lbl.set_text(&(sel + 1).to_string());
+                page_total_lbl.set_text(&total.to_string());
+                page_badge.set_visible(true);
+                counter_lbl.set_text(&format!("{} × {}", item.width, item.height));
                 date_lbl.set_text(&time_str);
                 let tex = st.ensure_preview_loaded(&store, &item);
                 match &view {
@@ -593,6 +630,7 @@ pub fn open_carousel(state: AppState) {
                 }
                 schedule_neighbor_preloads(&mut st, &store, &preload_job_tx);
             } else {
+                page_badge.set_visible(false);
                 date_lbl.set_text(tr("Verlauf", "History"));
                 counter_lbl.set_text(tr(
                     "Keine Screenshots vorhanden",
@@ -872,7 +910,7 @@ pub fn open_carousel(state: AppState) {
         let active_anim: Rc<RefCell<Option<adw::SpringAnimation>>> = Rc::new(RefCell::new(None));
         let anim_gen = Rc::new(Cell::new(0_u64));
         let dock_flip = dock.clone();
-        let preview_flip = view.stage_widget();
+        let preview_flip = stage_wrapper.clone();
         let view_flip = view.clone();
         let frame_flip = content_frame.clone();
         let state_flip = state.clone();
