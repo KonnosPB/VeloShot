@@ -20,6 +20,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.2.6" date="2026-12-14">
+      <description>
+        <p>Großzügig skaliertes Gauß-Glocken-Karussell als Standard sowie wählbarer Karussell-Stil in den Einstellungen (Gauß-Glocke, Herausfliegen und Klassisch ohne Animation), vollständig lokalisiert in allen 17 unterstützten Sprachen.</p>
+      </description>
+    </release>
     <release version="0.2.5" date="2026-12-13">
       <description>
         <p>Überarbeitetes Zweifarben-UI-Design mit flacher, randloser Kopf- und Seitenleiste, abgerundeten Kachel-Farbwählern in allen Popovers, vergrößerten Karussell-Aktionsbuttons mit grünem Kopier-Feedback und Tastaturhinweisen sowie einem neuen bernstein-orangenen Kamera-Silhouetten-Tray-Icon.</p>

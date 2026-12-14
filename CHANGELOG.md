@@ -5,6 +5,13 @@ All notable changes to **VeloShot** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.2.6] - 2026-12-14
+
+### Changed
+- **Enlarged Gaussian Bell-Curve Carousel & 3 Selectable Carousel Styles:** Enlarged the center peak hero in the default **Bell Curve (Gaussian)** carousel (up to `62%` stage width / `90%` height without an artificial upper pixel clamp for crisp HiDPI display) and added a configurable **Carousel Style** preference (localized in all 17 languages) offering **Bell Curve (Gaussian)** (default), **Hero Fly-Out** (frameless GPU fly-out & return-to-tile animation), and **Classic (No Animation)** (minimal static framed preview + strip with zero animations).
+
 ## [0.2.5] - 2026-12-13
 
 ### Changed

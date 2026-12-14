@@ -86,7 +86,7 @@ pub fn install_css() {
             box-shadow: none;
         }
         .carousel-backdrop {
-            background-color: rgba(0, 0, 0, 0.60);
+            background-color: rgba(0, 0, 0, 0.64);
             transition: background-color 220ms ease;
         }
         .carousel-dock {
