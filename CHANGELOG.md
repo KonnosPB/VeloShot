@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- **Frameless Carousel Hero-Morph Preview:** Replaced the static upper preview container with a full-overlay GPU-composited Hero-Morph animation (`gtk4::Overlay` + `gsk::ScalingFilter::Trilinear` + rounded drop shadows) where the selected screenshot lifts smoothly out of its live dock thumbnail to expand centered on stage while the previous screenshot flies back down into its dock tile.
+- **Unified Gaussian Bell-Curve Carousel:** Replaced the split upper-preview + bottom-strip carousel with a single 60+ FPS GPU-rendered Gaussian bell-curve stage (`BellCarouselCanvas` + `gsk::ScalingFilter::Trilinear` + `asinh` compressed spacing) where the active screenshot stands large at the center peak, outer neighbors taper monotonically outward along the bell arch, and a sleek compact glass control HUD sits cleanly along the edge.
 
 ## [0.2.5] - 2026-12-13
 
