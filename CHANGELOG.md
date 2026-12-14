@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Smart Monitor-Aware Editor Sizing & Auto-Zoom:** Automatically sizes the editor window to the active monitor (up to 90% width × 88% height) and image aspect ratio on launch: large captures zoom out cleanly so the entire screenshot fits without scrollbars, very small snippets auto-upscale in 25% increments up to 300%, the manual zoom range expands to `15%–400%`, and clicking the zoom readout toggles between `100%` and the initial smart-fit zoom.
+
 ## [0.2.6] - 2026-12-14
 
 ### Changed

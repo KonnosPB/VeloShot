@@ -177,8 +177,8 @@ impl EditorState {
     fn canvas_dimensions(&self) -> (i32, i32) {
         let pad = self.beautify.padding() * 2.0;
         let bounds = self.canvas_bounds();
-        let w = ((bounds.total_w + pad) * self.zoom).round().max(100.0) as i32;
-        let h = ((bounds.total_h + pad) * self.zoom).round().max(100.0) as i32;
+        let w = ((bounds.total_w + pad) * self.zoom).round().max(1.0) as i32;
+        let h = ((bounds.total_h + pad) * self.zoom).round().max(1.0) as i32;
         (w, h)
     }
 }
@@ -220,6 +220,110 @@ fn draw_transparency_checkerboard(cr: &cairo::Context, w: f64, h: f64) {
     });
 }
 
+const EDITOR_MIN_ZOOM: f64 = 0.15;
+const EDITOR_MAX_ZOOM: f64 = 4.0;
+const AUTO_UPSCALE_MAX: f64 = 3.0;
+const AUTO_UPSCALE_MIN_STEP: f64 = 1.25;
+const AUTO_UPSCALE_FILL_RATIO: f64 = 0.78;
+const MONITOR_WIDTH_FRACTION: f64 = 0.90;
+const MONITOR_HEIGHT_FRACTION: f64 = 0.88;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct EditorInitialLayout {
+    win_w: i32,
+    win_h: i32,
+    min_w: i32,
+    hard_min_h: i32,
+    zoom: f64,
+}
+
+fn editor_chrome_metrics(icon_size: crate::config::EditorIconSize) -> (i32, i32, i32, i32, i32) {
+    match icon_size {
+        crate::config::EditorIconSize::Small => (920, 560, 520, 112, 160),
+        crate::config::EditorIconSize::Medium => (940, 700, 680, 120, 168),
+        crate::config::EditorIconSize::Large => (960, 860, 720, 132, 176),
+    }
+}
+
+/// Computes an intelligent initial window size and zoom level based on image and monitor size.
+/// Large captures are fitted into the monitor budget without scrollbars; very small snippets are
+/// automatically upscaled in crisp 25% steps up to 300% so they are comfortable to annotate.
+fn compute_smart_editor_layout(
+    img_w: i32,
+    img_h: i32,
+    mon_w: i32,
+    mon_h: i32,
+    icon_size: crate::config::EditorIconSize,
+) -> EditorInitialLayout {
+    let iw = img_w.max(1) as f64;
+    let ih = img_h.max(1) as f64;
+    let mw = if mon_w > 0 { mon_w } else { 1920 };
+    let mh = if mon_h > 0 { mon_h } else { 1080 };
+
+    let (min_w, default_min_h, hard_min_h, chrome_w, chrome_h) = editor_chrome_metrics(icon_size);
+
+    let max_win_w = ((mw as f64) * MONITOR_WIDTH_FRACTION)
+        .round()
+        .max(min_w as f64) as i32;
+    let max_win_h = ((mh as f64) * MONITOR_HEIGHT_FRACTION)
+        .round()
+        .max(default_min_h as f64) as i32;
+
+    let avail_max_w = (max_win_w - chrome_w).max(100) as f64;
+    let avail_max_h = (max_win_h - chrome_h).max(100) as f64;
+    let avail_min_w = (min_w - chrome_w).max(100) as f64;
+    let avail_min_h = (default_min_h - chrome_h).max(100) as f64;
+
+    let zoom = if iw > avail_max_w || ih > avail_max_h {
+        let raw_fit = (avail_max_w / iw).min(avail_max_h / ih);
+        ((raw_fit * 100.0).floor() / 100.0).clamp(EDITOR_MIN_ZOOM, 1.0)
+    } else {
+        let raw_up = ((avail_min_w * AUTO_UPSCALE_FILL_RATIO) / iw)
+            .min((avail_min_h * AUTO_UPSCALE_FILL_RATIO) / ih);
+        let snapped_up = ((raw_up * 4.0).floor() / 4.0).min(AUTO_UPSCALE_MAX);
+        if snapped_up >= AUTO_UPSCALE_MIN_STEP {
+            snapped_up
+        } else {
+            1.0
+        }
+    };
+
+    let scaled_w = (iw * zoom).ceil() as i32;
+    let scaled_h = (ih * zoom).ceil() as i32;
+    let win_w = (scaled_w + chrome_w).clamp(min_w, max_win_w);
+    let win_h = (scaled_h + chrome_h).clamp(default_min_h, max_win_h);
+
+    EditorInitialLayout {
+        win_w,
+        win_h,
+        min_w,
+        hard_min_h,
+        zoom,
+    }
+}
+
+fn active_monitor_logical_size(app: &adw::Application) -> (i32, i32) {
+    let Some(display) = gdk::Display::default() else {
+        return (1920, 1080);
+    };
+    if let Some(monitor) = app
+        .active_window()
+        .or_else(|| app.windows().into_iter().next())
+        .and_then(|w| w.surface())
+        .and_then(|s| display.monitor_at_surface(&s))
+    {
+        let geom = monitor.geometry();
+        return (geom.width().max(1), geom.height().max(1));
+    }
+    if let Some(obj) = display.monitors().item(0)
+        && let Ok(monitor) = obj.downcast::<gdk::Monitor>()
+    {
+        let geom = monitor.geometry();
+        return (geom.width().max(1), geom.height().max(1));
+    }
+    (1920, 1080)
+}
+
 /// Opens the annotation editor for `image` (optionally linked to a `HistoryItem`).
 pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<HistoryItem>) {
     let initial_surface = match rgba_to_cairo_surface(&image) {
@@ -232,6 +336,9 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
 
     let img_w = image.width() as i32;
     let img_h = image.height() as i32;
+    let icon_size = state.config.borrow().editor_icon_size;
+    let (mon_w, mon_h) = active_monitor_logical_size(&state.app);
+    let initial_layout = compute_smart_editor_layout(img_w, img_h, mon_w, mon_h, icon_size);
 
     let ed = Rc::new(RefCell::new(EditorState {
         base_img: image,
@@ -243,7 +350,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         size_value: 4.0,
         blur_block_size: 14,
         beautify: BeautifyStyle::None,
-        zoom: 1.0,
+        zoom: initial_layout.zoom,
         stack: AnnotationStack::default(),
         undo_snapshots: Vec::new(),
         redo_snapshots: Vec::new(),
@@ -273,21 +380,14 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
     let main_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     toast_overlay.set_child(Some(&main_box));
 
-    let icon_size = state.config.borrow().editor_icon_size;
-    let (min_w, default_min_h, hard_min_h) = match icon_size {
-        crate::config::EditorIconSize::Small => (920, 560, 520),
-        crate::config::EditorIconSize::Medium => (940, 700, 680),
-        crate::config::EditorIconSize::Large => (960, 860, 720),
-    };
-
     let window = adw::ApplicationWindow::builder()
         .application(&state.app)
         .title("Editor — VeloShot")
-        .default_width((img_w + 160).clamp(min_w, 1420))
-        .default_height((img_h + 210).clamp(default_min_h, 960))
+        .default_width(initial_layout.win_w)
+        .default_height(initial_layout.win_h)
         .content(&toast_overlay)
         .build();
-    window.set_size_request(min_w, hard_min_h);
+    window.set_size_request(initial_layout.min_w, initial_layout.hard_min_h);
 
     let hdr_px = icon_size.header_px();
     let tool_px = icon_size.tool_px();
@@ -540,9 +640,10 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         swatch_buttons.push((*color, btn));
     }
 
+    let (init_cw, init_ch) = ed.borrow().canvas_dimensions();
     let drawing_area = gtk4::DrawingArea::builder()
-        .content_width(img_w)
-        .content_height(img_h)
+        .content_width(init_cw)
+        .content_height(init_ch)
         .halign(gtk4::Align::Center)
         .valign(gtk4::Align::Center)
         .margin_top(20)
@@ -844,8 +945,11 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         .tooltip_text(tr("Herauszoomen", "Zoom out"))
         .build();
     let zoom_reset_btn = gtk4::Button::builder()
-        .label("100%")
-        .tooltip_text(tr("Zoom auf 100% zurücksetzen", "Reset zoom to 100%"))
+        .label(format!("{}%", (initial_layout.zoom * 100.0).round() as u32))
+        .tooltip_text(tr(
+            "Zwischen 100 % und Start-Zoom wechseln",
+            "Toggle between 100% and smart-fit zoom",
+        ))
         .build();
     let zoom_in_btn = gtk4::Button::builder()
         .child(&icons::icon_image("jas-zoom-in", 18))
@@ -1216,7 +1320,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         let sync_canvas_size = sync_canvas_size.clone();
         zoom_out_btn.connect_clicked(move |_| {
             let mut st = ed.borrow_mut();
-            st.zoom = (st.zoom - 0.15).clamp(0.25, 3.0);
+            st.zoom = (st.zoom - 0.15).clamp(EDITOR_MIN_ZOOM, EDITOR_MAX_ZOOM);
             drop(st);
             sync_canvas_size();
         });
@@ -1224,8 +1328,15 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
     {
         let ed = Rc::clone(&ed);
         let sync_canvas_size = sync_canvas_size.clone();
+        let initial_zoom = initial_layout.zoom;
         zoom_reset_btn.connect_clicked(move |_| {
-            ed.borrow_mut().zoom = 1.0;
+            let mut st = ed.borrow_mut();
+            if (st.zoom - 1.0).abs() > 0.005 {
+                st.zoom = 1.0;
+            } else if (initial_zoom - 1.0).abs() > 0.005 {
+                st.zoom = initial_zoom;
+            }
+            drop(st);
             sync_canvas_size();
         });
     }
@@ -1234,7 +1345,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         let sync_canvas_size = sync_canvas_size.clone();
         zoom_in_btn.connect_clicked(move |_| {
             let mut st = ed.borrow_mut();
-            st.zoom = (st.zoom + 0.15).clamp(0.25, 3.0);
+            st.zoom = (st.zoom + 0.15).clamp(EDITOR_MIN_ZOOM, EDITOR_MAX_ZOOM);
             drop(st);
             sync_canvas_size();
         });
@@ -1248,7 +1359,7 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
             let mods = ctrl.current_event_state();
             if mods.contains(gdk::ModifierType::CONTROL_MASK) {
                 let mut st = ed.borrow_mut();
-                st.zoom = (st.zoom - dy * 0.1).clamp(0.25, 3.0);
+                st.zoom = (st.zoom - dy * 0.1).clamp(EDITOR_MIN_ZOOM, EDITOR_MAX_ZOOM);
                 drop(st);
                 sync_canvas_size();
                 glib::Propagation::Stop
@@ -2400,4 +2511,98 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
     glib::timeout_add_local_once(std::time::Duration::from_millis(16), move || {
         sidebar_enter.remove_css_class("entering-left");
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::EditorIconSize;
+
+    #[test]
+    fn smart_layout_large_capture_on_1080p_fits_without_scrollbars() {
+        let layout = compute_smart_editor_layout(1920, 1080, 1920, 1080, EditorIconSize::Medium);
+        let (_, _, _, chrome_w, chrome_h) = editor_chrome_metrics(EditorIconSize::Medium);
+        let max_win_w = (1920.0 * MONITOR_WIDTH_FRACTION).round() as i32;
+        let max_win_h = (1080.0 * MONITOR_HEIGHT_FRACTION).round() as i32;
+
+        assert!(layout.zoom < 1.0);
+        assert!(layout.win_w <= max_win_w);
+        assert!(layout.win_h <= max_win_h);
+        assert!(layout.win_w < max_win_w, "width should tighten to aspect");
+        assert!((1920.0 * layout.zoom).ceil() as i32 <= layout.win_w - chrome_w);
+        assert!((1080.0 * layout.zoom).ceil() as i32 <= layout.win_h - chrome_h);
+    }
+
+    #[test]
+    fn smart_layout_1080p_capture_on_1440p_opens_100_percent_uncropped() {
+        let layout = compute_smart_editor_layout(1920, 1080, 2560, 1440, EditorIconSize::Medium);
+        let (_, _, _, chrome_w, chrome_h) = editor_chrome_metrics(EditorIconSize::Medium);
+
+        assert!((layout.zoom - 1.0).abs() < f64::EPSILON);
+        assert_eq!(layout.win_w, 1920 + chrome_w);
+        assert_eq!(layout.win_h, 1080 + chrome_h);
+    }
+
+    #[test]
+    fn smart_layout_tiny_snippets_auto_upscale_cleanly() {
+        let (_, _, _, chrome_w, chrome_h) = editor_chrome_metrics(EditorIconSize::Medium);
+
+        let tiny = compute_smart_editor_layout(80, 40, 1920, 1080, EditorIconSize::Medium);
+        assert!((tiny.zoom - AUTO_UPSCALE_MAX).abs() < f64::EPSILON);
+        assert!((80.0 * tiny.zoom).ceil() as i32 <= tiny.win_w - chrome_w);
+        assert!((40.0 * tiny.zoom).ceil() as i32 <= tiny.win_h - chrome_h);
+
+        let small = compute_smart_editor_layout(220, 140, 1920, 1080, EditorIconSize::Medium);
+        assert!(small.zoom >= 2.0);
+        assert!(((small.zoom * 4.0) - (small.zoom * 4.0).round()).abs() < f64::EPSILON);
+        assert!((220.0 * small.zoom).ceil() as i32 <= small.win_w - chrome_w);
+        assert!((140.0 * small.zoom).ceil() as i32 <= small.win_h - chrome_h);
+
+        let medium_small =
+            compute_smart_editor_layout(400, 250, 1920, 1080, EditorIconSize::Medium);
+        assert!((medium_small.zoom - 1.5).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn smart_layout_medium_capture_stays_100_percent() {
+        let layout = compute_smart_editor_layout(900, 550, 1920, 1080, EditorIconSize::Medium);
+        let (_, _, _, chrome_w, chrome_h) = editor_chrome_metrics(EditorIconSize::Medium);
+
+        assert!((layout.zoom - 1.0).abs() < f64::EPSILON);
+        assert_eq!(layout.win_w, 900 + chrome_w);
+        assert_eq!(layout.win_h, 550 + chrome_h);
+    }
+
+    #[test]
+    fn smart_layout_dual_monitor_ultrawide_fits_completely() {
+        let layout = compute_smart_editor_layout(3840, 1080, 1920, 1080, EditorIconSize::Medium);
+        let (_, _, _, chrome_w, chrome_h) = editor_chrome_metrics(EditorIconSize::Medium);
+
+        assert!(layout.zoom < 0.5);
+        assert!(layout.zoom >= EDITOR_MIN_ZOOM);
+        assert!((3840.0 * layout.zoom).ceil() as i32 <= layout.win_w - chrome_w);
+        assert!((1080.0 * layout.zoom).ceil() as i32 <= layout.win_h - chrome_h);
+    }
+
+    #[test]
+    fn smart_layout_extreme_tall_respects_min_zoom_floor() {
+        let layout = compute_smart_editor_layout(400, 9000, 1920, 1080, EditorIconSize::Medium);
+        assert!((layout.zoom - EDITOR_MIN_ZOOM).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn smart_layout_respects_icon_size_variants() {
+        for icon_size in [
+            EditorIconSize::Small,
+            EditorIconSize::Medium,
+            EditorIconSize::Large,
+        ] {
+            let (min_w, _, hard_min_h, _, _) = editor_chrome_metrics(icon_size);
+            let layout = compute_smart_editor_layout(300, 200, 1920, 1080, icon_size);
+            assert_eq!(layout.min_w, min_w);
+            assert_eq!(layout.hard_min_h, hard_min_h);
+            assert!(layout.win_w >= layout.min_w);
+            assert!(layout.win_h >= layout.hard_min_h);
+        }
+    }
 }

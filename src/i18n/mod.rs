@@ -296,7 +296,7 @@ mod tests {
         "Rotate image 90° clockwise",
         "Flip image horizontally",
         "Zoom out",
-        "Reset zoom to 100%",
+        "Toggle between 100% and smart-fit zoom",
         "Zoom in",
         "Enter text…",
         "Image cropped",

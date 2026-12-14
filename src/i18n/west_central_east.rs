@@ -971,14 +971,14 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
             "Micșorează",
             "Зменшити",
         ),
-        "Reset zoom to 100%" => pick(
+        "Toggle between 100% and smart-fit zoom" => pick(
             lang,
-            "Repor zoom para 100%",
-            "Resetuj powiększenie do 100%",
-            "Obnovit přiblížení na 100 %",
-            "Nagyítás visszaállítása 100%-ra",
-            "Resetează zoomul la 100%",
-            "Скинути масштаб до 100%",
+            "Alternar entre 100% e zoom ajustado",
+            "Przełącz między 100% a dopasowanym powiększeniem",
+            "Přepnout mezi 100 % a přizpůsobeným přiblížením",
+            "Váltás a 100% és az illesztett nagyítás között",
+            "Comută între 100% și zoomul adaptat",
+            "Перемкнути між 100% і підібраним масштабом",
         ),
         "Zoom in" => pick(
             lang,
