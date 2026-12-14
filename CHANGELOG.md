@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Smart Monitor-Aware Editor Sizing & Auto-Zoom:** Automatically sizes the editor window to the active monitor (up to 90% width × 88% height) and image aspect ratio on launch: large captures zoom out cleanly so the entire screenshot fits without scrollbars, very small snippets auto-upscale in 25% increments up to 300%, the manual zoom range expands to `15%–400%`, and clicking the zoom readout toggles between `100%` and the initial smart-fit zoom.
+- **Prominent Carousel Page Counter (`n / X`):** Added a large translucent pill badge (`n / X`) centered prominently above the active preview across all carousel styles and dock positions, keeping dimensions (`W × H`) clean in the bottom-left metadata strip.
+- **Animated Top-Right Shrinking Countdown HUD:** Replaced the small centered countdown pill with a click-through transparent corner HUD showing a large bold digit inside a draining circular ring in the top-right corner that smoothly shrinks on every 1-second beat (`1.0x → 0.40x`), paired with a compact clickable **Cancel** chip below.
 
 ## [0.2.6] - 2026-12-14
 
