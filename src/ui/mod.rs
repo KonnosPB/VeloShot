@@ -86,7 +86,7 @@ pub fn install_css() {
             box-shadow: none;
         }
         .carousel-backdrop {
-            background-color: rgba(0, 0, 0, 0.60);
+            background-color: rgba(0, 0, 0, 0.64);
             transition: background-color 220ms ease;
         }
         .carousel-dock {
@@ -129,13 +129,6 @@ pub fn install_css() {
             font-size: 16px;
             font-weight: 500;
             opacity: 0.88;
-        }
-        .carousel-preview-card {
-            background-color: #181a21;
-            border: 1px solid rgba(255, 255, 255, 0.14);
-            border-radius: 18px;
-            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 16px 48px rgba(0, 0, 0, 0.55);
-            padding: 14px;
         }
         button.carousel-action-btn {
             min-width: 52px;

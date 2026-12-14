@@ -5,6 +5,11 @@ All notable changes to **VeloShot** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **Frameless Carousel Hero-Morph Preview:** Replaced the static upper preview container with a full-overlay GPU-composited Hero-Morph animation (`gtk4::Overlay` + `gsk::ScalingFilter::Trilinear` + rounded drop shadows) where the selected screenshot lifts smoothly out of its live dock thumbnail to expand centered on stage while the previous screenshot flies back down into its dock tile.
+
 ## [0.2.5] - 2026-12-13
 
 ### Changed

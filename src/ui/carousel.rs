@@ -2,7 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use gtk4::{cairo, gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
 use libadwaita as adw;
@@ -108,6 +108,7 @@ pub fn open_carousel(state: AppState) {
         .build();
 
     let (outer_x, outer_y) = compute_outer_margins();
+    let hero_overlay = gtk4::Overlay::builder().hexpand(true).vexpand(true).build();
     let backdrop = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(0)
@@ -115,6 +116,7 @@ pub fn open_carousel(state: AppState) {
         .vexpand(true)
         .css_classes(["carousel-backdrop"])
         .build();
+    hero_overlay.set_child(Some(&backdrop));
 
     let content_frame = gtk4::Box::builder()
         .orientation(if position.is_vertical() {
@@ -132,25 +134,17 @@ pub fn open_carousel(state: AppState) {
         .build();
     backdrop.append(&content_frame);
 
-    // Large live preview of the currently selected screenshot
+    // Frameless layout stage spanning free space; PreviewCanvas floats above it inside hero_overlay
     let preview_stage = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .hexpand(true)
         .vexpand(true)
         .css_classes(["carousel-preview-stage"])
         .build();
-    let preview_card = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .hexpand(true)
-        .vexpand(true)
-        .halign(gtk4::Align::Fill)
-        .valign(gtk4::Align::Fill)
-        .css_classes(["carousel-preview-card"])
-        .build();
 
-    let preview_canvas = PreviewCanvas::new(position.is_vertical());
-    preview_card.append(&preview_canvas);
-    preview_stage.append(&preview_card);
+    let preview_canvas = PreviewCanvas::new();
+    preview_canvas.set_can_target(false);
+    hero_overlay.add_overlay(&preview_canvas);
 
     let enter_class = match position {
         CarouselPosition::Top => "entering-top",
@@ -382,7 +376,14 @@ pub fn open_carousel(state: AppState) {
             content_frame.append(&dock);
         }
     }
-    toast_overlay.set_child(Some(&backdrop));
+    toast_overlay.set_child(Some(&hero_overlay));
+    preview_canvas.bind_layout(
+        &hero_overlay,
+        &preview_stage,
+        &drawing_area,
+        &cstate,
+        position,
+    );
 
     // Single reused worker on Tokio's blocking pool for neighbor preview preloading
     let (preload_job_tx, preload_job_rx) =
@@ -434,16 +435,13 @@ pub fn open_carousel(state: AppState) {
         });
     }
 
-    // Helper to refresh counter label, prominent date, full preview, and button sensitivity
-    let last_preview_index = Rc::new(Cell::new(None::<usize>));
+    // Helper to refresh counter label, prominent date, Hero-Morph preview, and button sensitivity
     let update_ui_meta = {
         let cstate = Rc::clone(&cstate);
         let store = state.store.clone();
         let counter_lbl = counter_lbl.clone();
         let date_lbl = date_lbl.clone();
-        let preview_card = preview_card.clone();
         let preview_canvas = preview_canvas.clone();
-        let last_preview_index = Rc::clone(&last_preview_index);
         let preload_job_tx = preload_job_tx.clone();
         let copy_btn = copy_btn.clone();
         let edit_btn = edit_btn.clone();
@@ -460,10 +458,7 @@ pub fn open_carousel(state: AppState) {
                 counter_lbl.set_text(&summary);
                 date_lbl.set_text(&time_str);
                 let tex = st.get_or_load_preview(&store, &item);
-                let dir = transition_direction(last_preview_index.get(), sel);
-                preview_canvas.set_preview(&item.id, tex, dir);
-                last_preview_index.set(Some(sel));
-                preview_card.set_visible(true);
+                preview_canvas.set_preview(&item.id, tex);
                 schedule_neighbor_preloads(&mut st, &store, &preload_job_tx);
             } else {
                 date_lbl.set_text(tr("Verlauf", "History"));
@@ -472,8 +467,6 @@ pub fn open_carousel(state: AppState) {
                     "No screenshots in history",
                 ));
                 preview_canvas.clear();
-                last_preview_index.set(None);
-                preview_card.set_visible(false);
             }
             drop(st);
             copy_btn.set_sensitive(has_items);
@@ -484,13 +477,13 @@ pub fn open_carousel(state: AppState) {
     };
     update_ui_meta();
 
-    // 60+ FPS critically damped spring physics tick callback (drives both strip and preview transition)
+    // 60+ FPS critically damped spring physics tick callback (drives both strip and Hero-Morph)
     let cstate_tick = Rc::clone(&cstate);
     let area_tick = drawing_area.clone();
     let preview_canvas_tick = preview_canvas.clone();
     drawing_area.add_tick_callback(move |area, clock| {
         let now = clock.frame_time();
-        preview_canvas_tick.tick(now);
+        let hero_animating = preview_canvas_tick.tick(now);
         let mut st = cstate_tick.borrow_mut();
         let dt = match st.last_frame_us {
             Some(prev) => ((now - prev) as f64 / 1_000_000.0).clamp(0.001, 0.033),
@@ -517,8 +510,9 @@ pub fn open_carousel(state: AppState) {
         if step_hover_lifts(&mut st.hover_lifts, hovered, dt) {
             needs_redraw = true;
         }
-        if needs_redraw {
+        if needs_redraw || hero_animating {
             area.queue_draw();
+            preview_canvas_tick.queue_draw();
         }
         let _ = &area_tick;
         glib::ControlFlow::Continue
@@ -527,6 +521,7 @@ pub fn open_carousel(state: AppState) {
     // Draw function
     let cstate_draw = Rc::clone(&cstate);
     let store_draw = state.store.clone();
+    let preview_draw = preview_canvas.clone();
     drawing_area.set_draw_func(move |_area, cr, width, height| {
         let w = width as f64;
         let h = height as f64;
@@ -571,50 +566,10 @@ pub fn open_carousel(state: AppState) {
             db.total_cmp(&da)
         });
 
-        let vertical = position.is_vertical();
-        let center_x = w * 0.5;
-        let center_y = h * 0.5;
-        let base_card_w = if vertical {
-            (w - 36.0).clamp(140.0, 220.0)
-        } else if position == CarouselPosition::Center {
-            280.0
-        } else {
-            210.0
-        };
-        let base_card_h = if vertical {
-            132.0
-        } else if position == CarouselPosition::Center {
-            (h - 46.0).clamp(140.0, 220.0)
-        } else {
-            (h - 32.0).clamp(110.0, 156.0)
-        };
-        let spacing = if vertical {
-            base_card_h * 0.92
-        } else {
-            base_card_w * 0.92
-        };
-
         let mut hit_rects = Vec::with_capacity(ordered.len());
         for idx in ordered {
-            let offset = idx as f64 - visual_idx;
-            let dist = offset.abs();
             let lift = st.hover_lifts.get(&idx).copied().unwrap_or(0.0);
-            let scale = (1.0 - dist * 0.14 + lift * 0.03).clamp(0.62, 1.03);
-            let alpha = (1.0 - dist * 0.24 + lift * 0.12).clamp(0.22, 1.0);
-            let cw = base_card_w * scale;
-            let ch = base_card_h * scale;
-
-            let (cx, cy) = if vertical {
-                (
-                    center_x - cw * 0.5 - lift * 5.0,
-                    center_y + offset * spacing - ch * 0.5,
-                )
-            } else {
-                (
-                    center_x + offset * spacing - cw * 0.5,
-                    center_y - ch * 0.5 - lift * 7.0,
-                )
-            };
+            let (cx, cy, cw, ch, alpha) = compute_card_rect(idx, visual_idx, lift, w, h, position);
 
             hit_rects.push((idx, cx, cy, cw, ch));
 
@@ -625,7 +580,7 @@ pub fn open_carousel(state: AppState) {
             let _ = cr.fill();
             let _ = cr.restore();
 
-            // Card background & thumbnail
+            // Card background & thumbnail (dimmed gently while physically lifted to center hero stage)
             let _ = cr.save();
             draw_rounded_rect(cr, cx, cy, cw, ch, 12.0);
             cr.clip();
@@ -635,6 +590,8 @@ pub fn open_carousel(state: AppState) {
             let _ = cr.fill();
 
             let item_id = &st.items[idx].id;
+            let dim = preview_draw.tile_dim_factor(item_id);
+            let thumb_alpha = (alpha * (1.0 - dim * 0.74)).clamp(0.10, 1.0);
             if let Some(surface) = st.thumb_cache.get(item_id) {
                 let sw = surface.width() as f64;
                 let sh = surface.height() as f64;
@@ -648,7 +605,7 @@ pub fn open_carousel(state: AppState) {
                     cr.translate(dx, dy);
                     cr.scale(fit, fit);
                     let _ = cr.set_source_surface(surface, 0.0, 0.0);
-                    let _ = cr.paint_with_alpha(alpha);
+                    let _ = cr.paint_with_alpha(thumb_alpha);
                     let _ = cr.restore();
                 }
             }
@@ -901,6 +858,7 @@ pub fn open_carousel(state: AppState) {
         let anim_gen = Rc::new(Cell::new(0_u64));
         let dock_flip = dock.clone();
         let preview_flip = preview_stage.clone();
+        let preview_canvas_flip = preview_canvas.clone();
         let frame_flip = content_frame.clone();
         let state_flip = state.clone();
         let flip_css = flip_css.clone();
@@ -937,6 +895,7 @@ pub fn open_carousel(state: AppState) {
                 cfg.carousel_position = next_pos;
                 let _ = cfg.save();
             }
+            preview_canvas_flip.set_position(next_pos);
 
             let (delta_dock, delta_preview) = compute_flip_deltas(
                 old_dock_y,
@@ -965,12 +924,14 @@ pub fn open_carousel(state: AppState) {
             let flip_css_tick = flip_css.clone();
             let cur_dock_tick = Rc::clone(&cur_dock_ty);
             let cur_preview_tick = Rc::clone(&cur_preview_ty);
+            let preview_canvas_anim = preview_canvas_flip.clone();
             let target = adw::CallbackAnimationTarget::new(move |val| {
                 let d_ty = delta_dock * val;
                 let p_ty = delta_preview * val;
                 cur_dock_tick.set(d_ty);
                 cur_preview_tick.set(p_ty);
                 apply_flip_css(&flip_css_tick, d_ty, p_ty);
+                preview_canvas_anim.queue_draw();
             });
 
             let anim = adw::SpringAnimation::new(
@@ -988,6 +949,7 @@ pub fn open_carousel(state: AppState) {
             let cur_preview_done = Rc::clone(&cur_preview_ty);
             let flip_css_done = flip_css.clone();
             let active_anim_done = Rc::clone(&active_anim);
+            let preview_canvas_done = preview_canvas_flip.clone();
             anim.connect_done(move |_| {
                 if anim_gen_done.get() == my_gen {
                     dock_done.remove_css_class("flipping");
@@ -996,6 +958,7 @@ pub fn open_carousel(state: AppState) {
                     cur_preview_done.set(0.0);
                     flip_css_done.load_from_string("");
                     *active_anim_done.borrow_mut() = None;
+                    preview_canvas_done.queue_draw();
                 }
             });
 
@@ -1034,7 +997,7 @@ pub fn open_carousel(state: AppState) {
         }
         glib::Propagation::Stop
     });
-    drawing_area.add_controller(scroll_ctrl);
+    backdrop.add_controller(scroll_ctrl);
 
     // Smooth card hover tracking & pointer cursor
     let motion_ctrl = gtk4::EventControllerMotion::new();
@@ -1104,32 +1067,35 @@ pub fn open_carousel(state: AppState) {
     });
     drawing_area.add_controller(click_card);
 
-    // Double-click the large preview to open it in the Editor
-    let click_preview = gtk4::GestureClick::new();
-    let do_edit_preview = Rc::clone(&do_edit);
-    click_preview.connect_pressed(move |_, n_press, _, _| {
-        if n_press >= 2 {
-            do_edit_preview();
-        }
-    });
-    preview_canvas.add_controller(click_preview);
-
-    // Click outside dock & preview card closes carousel
+    // Double-click floating hero preview to edit; click outside dock & hero preview closes carousel
     let click_outside = gtk4::GestureClick::new();
     let dock_ref = dock.clone();
-    let preview_ref = preview_card.clone();
     let backdrop_ref = backdrop.clone();
+    let overlay_ref = hero_overlay.clone();
+    let preview_ref = preview_canvas.clone();
+    let do_edit_hero = Rc::clone(&do_edit);
     let win_outside = window.clone();
-    click_outside.connect_pressed(move |_, _, x, y| {
-        let pt = graphene::Point::new(x as f32, y as f32);
-        let in_dock = dock_ref
+    click_outside.connect_pressed(move |_, n_press, x, y| {
+        let pt_backdrop = graphene::Point::new(x as f32, y as f32);
+        if dock_ref
             .compute_bounds(&backdrop_ref)
-            .is_some_and(|b| b.contains_point(&pt));
-        let in_preview = preview_ref.is_visible()
-            && preview_ref
-                .compute_bounds(&backdrop_ref)
-                .is_some_and(|b| b.contains_point(&pt));
-        if !in_dock && !in_preview {
+            .is_some_and(|b| b.contains_point(&pt_backdrop))
+        {
+            return;
+        }
+        let in_hero = backdrop_ref
+            .compute_point(&overlay_ref, &pt_backdrop)
+            .and_then(|pt_overlay| {
+                preview_ref.current_hero_rect().map(|(hx, hy, hw, hh)| {
+                    graphene::Rect::new(hx, hy, hw, hh).contains_point(&pt_overlay)
+                })
+            })
+            .unwrap_or(false);
+        if in_hero {
+            if n_press >= 2 {
+                do_edit_hero();
+            }
+        } else {
             win_outside.close();
         }
     });
@@ -1305,9 +1271,18 @@ fn compute_flip_deltas(
     )
 }
 
-fn ease_out_cubic(t: f32) -> f32 {
+fn ease_out_quart(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
-    1.0 - (1.0 - t).powi(3)
+    1.0 - (1.0 - t).powi(4)
+}
+
+fn ease_in_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) * 0.5
+    }
 }
 
 fn smoothstep(t: f32) -> f32 {
@@ -1315,17 +1290,107 @@ fn smoothstep(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn compute_preview_natural_size(tex_size: Option<(i32, i32)>, horizontal: bool) -> i32 {
-    match (tex_size, horizontal) {
-        (Some((tw, _)), true) => tw.max(1280),
-        (Some((_, th)), false) => th.max(720),
-        (None, true) => 1280,
-        (None, false) => 720,
-    }
+fn compute_card_rect(
+    idx: usize,
+    visual_index: f64,
+    hover_lift: f64,
+    area_w: f64,
+    area_h: f64,
+    position: CarouselPosition,
+) -> (f64, f64, f64, f64, f64) {
+    let vertical = position.is_vertical();
+    let center_x = area_w * 0.5;
+    let center_y = area_h * 0.5;
+    let base_card_w = if vertical {
+        (area_w - 36.0).clamp(140.0, 220.0)
+    } else if position == CarouselPosition::Center {
+        280.0
+    } else {
+        210.0
+    };
+    let base_card_h = if vertical {
+        132.0
+    } else if position == CarouselPosition::Center {
+        (area_h - 46.0).clamp(140.0, 220.0)
+    } else {
+        (area_h - 32.0).clamp(110.0, 156.0)
+    };
+    let spacing = if vertical {
+        base_card_h * 0.92
+    } else {
+        base_card_w * 0.92
+    };
+    let offset = idx as f64 - visual_index;
+    let dist = offset.abs();
+    let scale = (1.0 - dist * 0.14 + hover_lift * 0.03).clamp(0.62, 1.03);
+    let alpha = (1.0 - dist * 0.24 + hover_lift * 0.12).clamp(0.22, 1.0);
+    let cw = base_card_w * scale;
+    let ch = base_card_h * scale;
+    let (cx, cy) = if vertical {
+        (
+            center_x - cw * 0.5 - hover_lift * 5.0,
+            center_y + offset * spacing - ch * 0.5,
+        )
+    } else {
+        (
+            center_x + offset * spacing - cw * 0.5,
+            center_y - ch * 0.5 - hover_lift * 7.0,
+        )
+    };
+    (cx, cy, cw, ch, alpha)
 }
 
-fn compute_preview_glide_px(axis_len: f32) -> f32 {
-    (axis_len * 0.085).clamp(48.0, 128.0)
+fn compute_thumb_rect_in_card(
+    cx: f64,
+    cy: f64,
+    cw: f64,
+    ch: f64,
+    tex_w: f64,
+    tex_h: f64,
+) -> (f32, f32, f32, f32) {
+    if cw <= 0.0 || ch <= 0.0 || tex_w <= 0.0 || tex_h <= 0.0 {
+        return (cx as f32, cy as f32, cw.max(0.0) as f32, ch.max(0.0) as f32);
+    }
+    let fit = (cw / tex_w).min(ch / tex_h);
+    let dw = tex_w * fit;
+    let dh = tex_h * fit;
+    let dx = cx + (cw - dw) * 0.5;
+    let dy = cy + (ch - dh) * 0.5;
+    (dx as f32, dy as f32, dw as f32, dh as f32)
+}
+
+fn compute_hero_target_rect(
+    stage_x: f32,
+    stage_y: f32,
+    stage_w: f32,
+    stage_h: f32,
+    pad: f32,
+    tex_w: f32,
+    tex_h: f32,
+) -> (f32, f32, f32, f32) {
+    let inner_w = (stage_w - pad * 2.0).max(0.0);
+    let inner_h = (stage_h - pad * 2.0).max(0.0);
+    let (rx, ry, rw, rh) = compute_contain_rect(inner_w, inner_h, tex_w, tex_h);
+    if rw <= 0.0 || rh <= 0.0 {
+        return (stage_x + pad, stage_y + pad, 0.0, 0.0);
+    }
+    (stage_x + pad + rx, stage_y + pad + ry, rw, rh)
+}
+
+fn lerp_rect(
+    from: (f32, f32, f32, f32),
+    to: (f32, f32, f32, f32),
+    t: f32,
+    arc_y: f32,
+) -> (f32, f32, f32, f32) {
+    let t = t.clamp(0.0, 1.0);
+    let lift = arc_y * 4.0 * t * (1.0 - t);
+    (
+        from.0 + (to.0 - from.0) * t,
+        from.1 + (to.1 - from.1) * t + lift,
+        from.2 + (to.2 - from.2) * t,
+        from.3 + (to.3 - from.3) * t,
+    )
 }
 
 fn step_hover_lifts(lifts: &mut HashMap<usize, f64>, hovered: Option<usize>, dt: f64) -> bool {
@@ -1406,38 +1471,149 @@ fn compute_contain_rect(
     (dx, dy, dw, dh)
 }
 
-fn transition_direction(prev_index: Option<usize>, next_index: usize) -> f32 {
-    match prev_index {
-        Some(prev) if next_index > prev => 1.0,
-        Some(prev) if next_index < prev => -1.0,
-        _ => 0.0,
-    }
-}
-
 mod preview_imp {
     use super::*;
 
+    #[derive(Clone)]
+    pub(super) struct ActiveHero {
+        pub(super) id: String,
+        pub(super) tex: gdk::Texture,
+        pub(super) from_rect: Option<(f32, f32, f32, f32)>,
+        pub(super) progress: f32,
+        pub(super) waiting_for_layout: bool,
+        pub(super) last_drawn_rect: Option<(f32, f32, f32, f32)>,
+    }
+
+    #[derive(Clone)]
+    pub(super) struct ReturningHero {
+        pub(super) id: String,
+        pub(super) tex: gdk::Texture,
+        pub(super) start_rect: (f32, f32, f32, f32),
+        pub(super) progress: f32,
+        pub(super) last_drawn_rect: Option<(f32, f32, f32, f32)>,
+    }
+
+    pub(super) struct CardPose {
+        pub(super) rect: (f32, f32, f32, f32),
+        pub(super) corner_r: f32,
+        pub(super) elev: f32,
+        pub(super) alpha: f32,
+    }
+
     pub struct PreviewCanvas {
-        pub(super) current_tex: RefCell<Option<gdk::Texture>>,
-        pub(super) previous_tex: RefCell<Option<gdk::Texture>>,
-        pub(super) current_id: RefCell<Option<String>>,
-        pub(super) progress: Cell<f32>,
-        pub(super) direction: Cell<f32>,
-        pub(super) vertical: Cell<bool>,
+        pub(super) active: RefCell<Option<ActiveHero>>,
+        pub(super) returning: RefCell<Vec<ReturningHero>>,
+        pub(super) overlay_ref: glib::WeakRef<gtk4::Overlay>,
+        pub(super) stage_ref: glib::WeakRef<gtk4::Box>,
+        pub(super) area_ref: glib::WeakRef<gtk4::DrawingArea>,
+        pub(super) cstate_ref: RefCell<Option<Weak<RefCell<CarouselState>>>>,
+        pub(super) position: Cell<CarouselPosition>,
         pub(super) last_tick_us: Cell<Option<i64>>,
     }
 
     impl Default for PreviewCanvas {
         fn default() -> Self {
             Self {
-                current_tex: RefCell::new(None),
-                previous_tex: RefCell::new(None),
-                current_id: RefCell::new(None),
-                progress: Cell::new(1.0),
-                direction: Cell::new(0.0),
-                vertical: Cell::new(false),
+                active: RefCell::new(None),
+                returning: RefCell::new(Vec::new()),
+                overlay_ref: glib::WeakRef::new(),
+                stage_ref: glib::WeakRef::new(),
+                area_ref: glib::WeakRef::new(),
+                cstate_ref: RefCell::new(None),
+                position: Cell::new(CarouselPosition::Bottom),
                 last_tick_us: Cell::new(None),
             }
+        }
+    }
+
+    impl PreviewCanvas {
+        pub(super) fn resolve_stage_target(
+            &self,
+            tex_w: i32,
+            tex_h: i32,
+        ) -> Option<(f32, f32, f32, f32)> {
+            let overlay = self.overlay_ref.upgrade()?;
+            let stage = self.stage_ref.upgrade()?;
+            let bounds = stage.compute_bounds(&overlay)?;
+            if bounds.width() <= 2.0 || bounds.height() <= 2.0 {
+                return None;
+            }
+            Some(compute_hero_target_rect(
+                bounds.x(),
+                bounds.y(),
+                bounds.width(),
+                bounds.height(),
+                16.0,
+                tex_w as f32,
+                tex_h as f32,
+            ))
+        }
+
+        pub(super) fn resolve_tile_rect(
+            &self,
+            item_id: &str,
+            tex_w: i32,
+            tex_h: i32,
+        ) -> Option<(f32, f32, f32, f32)> {
+            let overlay = self.overlay_ref.upgrade()?;
+            let area = self.area_ref.upgrade()?;
+            let area_bounds = area.compute_bounds(&overlay)?;
+            let aw = area_bounds.width() as f64;
+            let ah = area_bounds.height() as f64;
+            if aw <= 2.0 || ah <= 2.0 {
+                return None;
+            }
+            let cstate_rc = self
+                .cstate_ref
+                .borrow()
+                .as_ref()
+                .and_then(|w| w.upgrade())?;
+            let st = cstate_rc.try_borrow().ok()?;
+            let idx = st.items.iter().position(|item| item.id == item_id)?;
+            let lift = st.hover_lifts.get(&idx).copied().unwrap_or(0.0);
+            let (cx, cy, cw, ch, _) =
+                compute_card_rect(idx, st.visual_index, lift, aw, ah, self.position.get());
+            let (tx, ty, tw, th) =
+                compute_thumb_rect_in_card(cx, cy, cw, ch, tex_w as f64, tex_h as f64);
+            Some((area_bounds.x() + tx, area_bounds.y() + ty, tw, th))
+        }
+
+        pub(super) fn compute_active_pose(&self, hero: &ActiveHero) -> Option<CardPose> {
+            let tex_w = hero.tex.width();
+            let tex_h = hero.tex.height();
+            let to = self.resolve_stage_target(tex_w, tex_h)?;
+            if hero.waiting_for_layout {
+                let start = hero
+                    .from_rect
+                    .or_else(|| self.resolve_tile_rect(&hero.id, tex_w, tex_h))?;
+                return Some(CardPose {
+                    rect: start,
+                    corner_r: 10.0,
+                    elev: 0.0,
+                    alpha: 1.0,
+                });
+            }
+            let from = hero
+                .from_rect
+                .or_else(|| self.resolve_tile_rect(&hero.id, tex_w, tex_h))
+                .unwrap_or(to);
+            let t = ease_out_quart(hero.progress);
+            let from_cy = from.1 + from.3 * 0.5;
+            let to_cy = to.1 + to.3 * 0.5;
+            let arc_y = if (from_cy - to_cy).abs() < 24.0 {
+                -18.0
+            } else if to_cy < from_cy {
+                -24.0
+            } else {
+                18.0
+            };
+            let rect = lerp_rect(from, to, t, arc_y);
+            Some(CardPose {
+                rect,
+                corner_r: 10.0 + 4.0 * t,
+                elev: t,
+                alpha: 1.0,
+            })
         }
     }
 
@@ -1451,17 +1627,8 @@ mod preview_imp {
     impl ObjectImpl for PreviewCanvas {}
 
     impl WidgetImpl for PreviewCanvas {
-        fn measure(&self, orientation: gtk4::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
-            let tex_size = self
-                .current_tex
-                .borrow()
-                .as_ref()
-                .map(|t| (t.width(), t.height()));
-            let natural = compute_preview_natural_size(
-                tex_size,
-                orientation == gtk4::Orientation::Horizontal,
-            );
-            (0, natural, -1, -1)
+        fn measure(&self, _orientation: gtk4::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
+            (0, 0, -1, -1)
         }
 
         fn snapshot(&self, snapshot: &gtk4::Snapshot) {
@@ -1472,70 +1639,107 @@ mod preview_imp {
                 return;
             }
 
+            fn draw_floating_card(snapshot: &gtk4::Snapshot, tex: &gdk::Texture, pose: &CardPose) {
+                let (x, y, rw, rh) = pose.rect;
+                let corner_r = pose.corner_r;
+                let elev = pose.elev;
+                let alpha = pose.alpha;
+                if rw <= 1.0 || rh <= 1.0 || alpha <= 0.005 {
+                    return;
+                }
+                let g_rect = graphene::Rect::new(x, y, rw, rh);
+                let rounded = gsk::RoundedRect::from_rect(g_rect, corner_r);
+
+                if elev > 0.02 {
+                    snapshot.append_outset_shadow(
+                        &rounded,
+                        &gdk::RGBA::new(0.0, 0.0, 0.0, (0.40 * elev * alpha).clamp(0.0, 0.65)),
+                        0.0,
+                        6.0 + 14.0 * elev,
+                        0.0,
+                        12.0 + 26.0 * elev,
+                    );
+                    snapshot.append_outset_shadow(
+                        &rounded,
+                        &gdk::RGBA::new(0.0, 0.0, 0.0, (0.24 * alpha).clamp(0.0, 0.45)),
+                        0.0,
+                        2.0 + 4.0 * elev,
+                        0.0,
+                        5.0 + 7.0 * elev,
+                    );
+                }
+
+                snapshot.push_rounded_clip(&rounded);
+                snapshot.append_color(&gdk::RGBA::new(0.09, 0.10, 0.13, 0.94 * alpha), &g_rect);
+                if alpha < 0.999 {
+                    snapshot.push_opacity(alpha as f64);
+                    snapshot.append_scaled_texture(tex, gsk::ScalingFilter::Trilinear, &g_rect);
+                    snapshot.pop();
+                } else {
+                    snapshot.append_scaled_texture(tex, gsk::ScalingFilter::Trilinear, &g_rect);
+                }
+                snapshot.pop();
+
+                let border = gdk::RGBA::new(
+                    1.0,
+                    1.0,
+                    1.0,
+                    ((0.14 + 0.06 * elev) * alpha).clamp(0.0, 0.30),
+                );
+                snapshot.append_border(&rounded, &[1.0; 4], &[border; 4]);
+            }
+
             snapshot.push_clip(&graphene::Rect::new(0.0, 0.0, w, h));
 
-            let progress = self.progress.get();
-            let fade = smoothstep(progress);
-            let motion = ease_out_cubic(progress);
-            let dir = self.direction.get();
-            let vert = self.vertical.get();
-            let glide_px = compute_preview_glide_px(if vert { h } else { w });
-
-            #[allow(clippy::too_many_arguments)]
-            fn draw_tex(
-                snapshot: &gtk4::Snapshot,
-                tex: &gdk::Texture,
-                w: f32,
-                h: f32,
-                alpha: f32,
-                shift: f32,
-                scale: f32,
-                vertical: bool,
-            ) {
-                if alpha <= 0.005 {
-                    return;
-                }
-                let (rx, ry, rw, rh) =
-                    compute_contain_rect(w, h, tex.width() as f32, tex.height() as f32);
-                if rw <= 0.0 || rh <= 0.0 {
-                    return;
-                }
-                let (dx, dy) = if vertical { (0.0, shift) } else { (shift, 0.0) };
-                snapshot.save();
-                snapshot.push_opacity(alpha as f64);
-                snapshot.translate(&graphene::Point::new(w * 0.5 + dx, h * 0.5 + dy));
-                snapshot.scale(scale, scale);
-                snapshot.translate(&graphene::Point::new(-w * 0.5, -h * 0.5));
-                snapshot.append_scaled_texture(
-                    tex,
-                    gsk::ScalingFilter::Trilinear,
-                    &graphene::Rect::new(rx, ry, rw, rh),
-                );
-                snapshot.pop();
-                snapshot.restore();
-            }
-
-            if progress < 0.999
-                && let Some(prev) = self.previous_tex.borrow().as_ref()
-            {
-                draw_tex(
-                    snapshot,
-                    prev,
-                    w,
-                    h,
-                    1.0 - fade,
-                    -dir * glide_px * motion,
-                    1.0 - 0.055 * motion,
-                    vert,
-                );
-            }
-            if let Some(curr) = self.current_tex.borrow().as_ref() {
-                let (alpha, shift, scale) = if progress >= 0.999 {
-                    (1.0, 0.0, 1.0)
+            // Render returning screenshots flying back down into their strip tiles first
+            for ret in self.returning.borrow_mut().iter_mut() {
+                let tex_w = ret.tex.width();
+                let tex_h = ret.tex.height();
+                let t = ease_in_out_cubic(ret.progress);
+                let pose = if let Some(tile) = self.resolve_tile_rect(&ret.id, tex_w, tex_h) {
+                    let start_cy = ret.start_rect.1 + ret.start_rect.3 * 0.5;
+                    let tile_cy = tile.1 + tile.3 * 0.5;
+                    let arc_y = if tile_cy > start_cy { 16.0 } else { -12.0 };
+                    let r = lerp_rect(ret.start_rect, tile, t, arc_y);
+                    let el = (1.0 - t).clamp(0.0, 1.0);
+                    let al =
+                        (1.0 - smoothstep((ret.progress - 0.72) / 0.28) * 0.15).clamp(0.0, 1.0);
+                    CardPose {
+                        rect: r,
+                        corner_r: 10.0 + 4.0 * el,
+                        elev: el,
+                        alpha: al,
+                    }
                 } else {
-                    (fade, dir * glide_px * (1.0 - motion), 0.95 + 0.05 * motion)
+                    let scale = 1.0 - 0.14 * t;
+                    let (sx, sy, sw, sh) = ret.start_rect;
+                    let nw = sw * scale;
+                    let nh = sh * scale;
+                    let r = (sx + (sw - nw) * 0.5, sy + (sh - nh) * 0.5, nw, nh);
+                    let al = (1.0 - smoothstep(ret.progress)).clamp(0.0, 1.0);
+                    CardPose {
+                        rect: r,
+                        corner_r: 14.0,
+                        elev: (1.0 - t).clamp(0.0, 1.0),
+                        alpha: al,
+                    }
                 };
-                draw_tex(snapshot, curr, w, h, alpha, shift, scale, vert);
+                ret.last_drawn_rect = Some(pose.rect);
+                draw_floating_card(snapshot, &ret.tex, &pose);
+            }
+
+            // Render currently selected hero screenshot on top
+            let pose = {
+                let active_borrow = self.active.borrow();
+                active_borrow
+                    .as_ref()
+                    .and_then(|hero| self.compute_active_pose(hero))
+            };
+            if let Some(ref p) = pose
+                && let Some(hero) = self.active.borrow_mut().as_mut()
+            {
+                hero.last_drawn_rect = Some(p.rect);
+                draw_floating_card(snapshot, &hero.tex, p);
             }
 
             snapshot.pop();
@@ -1550,67 +1754,207 @@ glib::wrapper! {
 }
 
 impl PreviewCanvas {
-    fn new(vertical: bool) -> Self {
+    fn new() -> Self {
         let obj: Self = glib::Object::new();
-        obj.imp().vertical.set(vertical);
         obj.set_hexpand(true);
         obj.set_vexpand(true);
         obj
     }
 
+    fn bind_layout(
+        &self,
+        overlay: &gtk4::Overlay,
+        stage: &gtk4::Box,
+        area: &gtk4::DrawingArea,
+        cstate: &Rc<RefCell<CarouselState>>,
+        position: CarouselPosition,
+    ) {
+        let imp = self.imp();
+        imp.overlay_ref.set(Some(overlay));
+        imp.stage_ref.set(Some(stage));
+        imp.area_ref.set(Some(area));
+        *imp.cstate_ref.borrow_mut() = Some(Rc::downgrade(cstate));
+        imp.position.set(position);
+    }
+
+    fn set_position(&self, position: CarouselPosition) {
+        self.imp().position.set(position);
+    }
+
+    fn current_hero_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        let imp = self.imp();
+        let active = imp.active.borrow();
+        let hero = active.as_ref()?;
+        hero.last_drawn_rect
+            .or_else(|| imp.compute_active_pose(hero).map(|p| p.rect))
+    }
+
+    fn tile_dim_factor(&self, item_id: &str) -> f64 {
+        let imp = self.imp();
+        if let Some(hero) = imp.active.borrow().as_ref()
+            && hero.id == item_id
+        {
+            if hero.waiting_for_layout {
+                return 0.0;
+            }
+            return (ease_out_quart(hero.progress) as f64).clamp(0.0, 1.0);
+        }
+        let mut returning_dim = 0.0_f64;
+        for ret in imp.returning.borrow().iter() {
+            if ret.id == item_id {
+                let d = (1.0 - smoothstep((ret.progress - 0.15) / 0.85)) as f64;
+                returning_dim = returning_dim.max(d.clamp(0.0, 1.0));
+            }
+        }
+        returning_dim
+    }
+
     fn tick(&self, now_us: i64) -> bool {
         let imp = self.imp();
-        let progress = imp.progress.get();
-        if progress >= 1.0 {
-            imp.last_tick_us.set(None);
-            return false;
-        }
         let dt = match imp.last_tick_us.get() {
             Some(prev) => ((now_us - prev) as f32 / 1_000_000.0).clamp(0.001, 0.05),
             None => 1.0 / 60.0,
         };
-        imp.last_tick_us.set(Some(now_us));
-        let next = (progress + dt / 0.34).min(1.0);
-        imp.progress.set(next);
-        if next >= 1.0 {
-            *imp.previous_tex.borrow_mut() = None;
+
+        let mut animating = false;
+        {
+            let mut returning = imp.returning.borrow_mut();
+            for ret in returning.iter_mut() {
+                ret.progress = (ret.progress + dt / 0.30).min(1.0);
+            }
+            returning.retain(|ret| ret.progress < 1.0);
+            if !returning.is_empty() {
+                animating = true;
+            }
+        }
+
+        let maybe_waiting_tex = {
+            let active = imp.active.borrow();
+            active.as_ref().and_then(|h| {
+                if h.waiting_for_layout {
+                    Some((h.id.clone(), h.tex.width(), h.tex.height()))
+                } else {
+                    None
+                }
+            })
+        };
+        let layout_ready = if let Some((ref id, tw, th)) = maybe_waiting_tex {
+            imp.resolve_stage_target(tw, th).is_some()
+                && imp.resolve_tile_rect(id, tw, th).is_some()
+        } else {
+            false
+        };
+
+        {
+            let mut active = imp.active.borrow_mut();
+            if let Some(hero) = active.as_mut() {
+                if hero.waiting_for_layout {
+                    if layout_ready {
+                        hero.waiting_for_layout = false;
+                        hero.progress = 0.0;
+                    }
+                    animating = true;
+                } else if hero.progress < 1.0 {
+                    hero.progress = (hero.progress + dt / 0.36).min(1.0);
+                    animating = true;
+                }
+            }
+        }
+
+        if animating {
+            imp.last_tick_us.set(Some(now_us));
+            self.queue_draw();
+        } else {
             imp.last_tick_us.set(None);
         }
-        self.queue_draw();
-        true
+        animating
     }
 
-    fn set_preview(&self, id: &str, tex: Option<gdk::Texture>, direction: f32) {
+    fn set_preview(&self, id: &str, tex: Option<gdk::Texture>) {
         let imp = self.imp();
-        if imp.current_id.borrow().as_deref() == Some(id) {
+        if imp.active.borrow().as_ref().is_some_and(|a| a.id == id) {
             return;
         }
-        let had_prev = imp.current_tex.borrow().is_some();
-        let prev = imp.current_tex.borrow_mut().take();
-        *imp.current_tex.borrow_mut() = tex.clone();
-        *imp.current_id.borrow_mut() = Some(id.to_string());
-        if prev.is_some() && tex.is_some() {
-            *imp.previous_tex.borrow_mut() = prev;
-            imp.direction.set(direction);
-            imp.progress.set(0.0);
-            imp.last_tick_us.set(None);
+
+        let revived_from = {
+            let mut returning = imp.returning.borrow_mut();
+            if let Some(pos) = returning.iter().position(|r| r.id == id) {
+                let entry = returning.remove(pos);
+                entry.last_drawn_rect.or(Some(entry.start_rect))
+            } else {
+                None
+            }
+        };
+
+        let prev_pose = {
+            let active = imp.active.borrow();
+            active.as_ref().and_then(|prev| {
+                let start = prev
+                    .last_drawn_rect
+                    .or_else(|| imp.compute_active_pose(prev).map(|p| p.rect));
+                start.map(|sr| (prev.id.clone(), prev.tex.clone(), sr))
+            })
+        };
+
+        if let Some((prev_id, prev_tex, start_rect)) = prev_pose {
+            let mut returning = imp.returning.borrow_mut();
+            if returning.len() >= 3 {
+                returning.remove(0);
+            }
+            returning.push(preview_imp::ReturningHero {
+                id: prev_id,
+                tex: prev_tex,
+                start_rect,
+                progress: 0.0,
+                last_drawn_rect: Some(start_rect),
+            });
+        }
+
+        if let Some(new_tex) = tex {
+            let tw = new_tex.width();
+            let th = new_tex.height();
+            let waiting_for_layout = imp.resolve_stage_target(tw, th).is_none()
+                || (revived_from.is_none() && imp.resolve_tile_rect(id, tw, th).is_none());
+            *imp.active.borrow_mut() = Some(preview_imp::ActiveHero {
+                id: id.to_string(),
+                tex: new_tex,
+                from_rect: revived_from,
+                progress: 0.0,
+                waiting_for_layout,
+                last_drawn_rect: revived_from,
+            });
         } else {
-            *imp.previous_tex.borrow_mut() = None;
-            imp.progress.set(1.0);
-            imp.last_tick_us.set(None);
+            *imp.active.borrow_mut() = None;
         }
-        if !had_prev && tex.is_some() {
-            self.queue_resize();
-        }
+        imp.last_tick_us.set(None);
         self.queue_draw();
     }
 
     fn clear(&self) {
         let imp = self.imp();
-        *imp.current_tex.borrow_mut() = None;
-        *imp.previous_tex.borrow_mut() = None;
-        *imp.current_id.borrow_mut() = None;
-        imp.progress.set(1.0);
+        let prev_pose = {
+            let active = imp.active.borrow();
+            active.as_ref().and_then(|prev| {
+                let start = prev
+                    .last_drawn_rect
+                    .or_else(|| imp.compute_active_pose(prev).map(|p| p.rect));
+                start.map(|sr| (prev.id.clone(), prev.tex.clone(), sr))
+            })
+        };
+        if let Some((prev_id, prev_tex, start_rect)) = prev_pose {
+            let mut returning = imp.returning.borrow_mut();
+            if returning.len() >= 3 {
+                returning.remove(0);
+            }
+            returning.push(preview_imp::ReturningHero {
+                id: prev_id,
+                tex: prev_tex,
+                start_rect,
+                progress: 0.0,
+                last_drawn_rect: Some(start_rect),
+            });
+        }
+        *imp.active.borrow_mut() = None;
         imp.last_tick_us.set(None);
         self.queue_draw();
     }
@@ -1621,13 +1965,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preview_transition_easing_direction_and_contain_fit() {
-        assert_eq!(ease_out_cubic(-0.5), 0.0);
-        assert_eq!(ease_out_cubic(0.0), 0.0);
-        assert_eq!(ease_out_cubic(1.0), 1.0);
-        assert_eq!(ease_out_cubic(1.5), 1.0);
-        let mid = ease_out_cubic(0.5);
-        assert!(mid > 0.5 && mid < 1.0);
+    fn hero_morph_easing_interpolation_and_layout_math() {
+        assert_eq!(ease_out_quart(-0.5), 0.0);
+        assert_eq!(ease_out_quart(0.0), 0.0);
+        assert_eq!(ease_out_quart(1.0), 1.0);
+        assert_eq!(ease_out_quart(1.5), 1.0);
+        let q_mid = ease_out_quart(0.5);
+        assert!(q_mid > 0.9 && q_mid < 1.0);
+
+        assert_eq!(ease_in_out_cubic(-0.2), 0.0);
+        assert_eq!(ease_in_out_cubic(0.0), 0.0);
+        assert!((ease_in_out_cubic(0.5) - 0.5).abs() < 1e-6);
+        assert_eq!(ease_in_out_cubic(1.0), 1.0);
+        assert_eq!(ease_in_out_cubic(1.2), 1.0);
 
         assert_eq!(smoothstep(-0.5), 0.0);
         assert_eq!(smoothstep(0.0), 0.0);
@@ -1635,24 +1985,36 @@ mod tests {
         assert_eq!(smoothstep(1.0), 1.0);
         assert_eq!(smoothstep(1.5), 1.0);
 
-        assert_eq!(compute_preview_natural_size(None, true), 1280);
-        assert_eq!(compute_preview_natural_size(None, false), 720);
-        assert_eq!(compute_preview_natural_size(Some((400, 300)), true), 1280);
-        assert_eq!(compute_preview_natural_size(Some((400, 300)), false), 720);
-        assert_eq!(compute_preview_natural_size(Some((1920, 1080)), true), 1920);
-        assert_eq!(
-            compute_preview_natural_size(Some((1920, 1080)), false),
-            1080
-        );
+        let from = (100.0, 500.0, 200.0, 120.0);
+        let to = (200.0, 100.0, 800.0, 480.0);
+        assert_eq!(lerp_rect(from, to, 0.0, -24.0), from);
+        assert_eq!(lerp_rect(from, to, 1.0, -24.0), to);
+        let mid = lerp_rect(from, to, 0.5, -24.0);
+        assert_eq!(mid, (150.0, 276.0, 500.0, 300.0));
 
-        assert_eq!(compute_preview_glide_px(200.0), 48.0);
-        assert!((compute_preview_glide_px(1000.0) - 85.0).abs() < 0.001);
-        assert_eq!(compute_preview_glide_px(3000.0), 128.0);
+        // Centered selected card in bottom dock aligns cleanly around strip center
+        let (cx, cy, cw, ch, alpha) =
+            compute_card_rect(1, 1.0, 0.0, 1000.0, 195.0, CarouselPosition::Bottom);
+        assert_eq!((cw, ch, alpha), (210.0, 156.0, 1.0));
+        assert!((cx - (500.0 - 105.0)).abs() < 1e-6);
+        assert!((cy - (97.5 - 78.0)).abs() < 1e-6);
 
-        assert_eq!(transition_direction(None, 0), 0.0);
-        assert_eq!(transition_direction(Some(1), 2), 1.0);
-        assert_eq!(transition_direction(Some(2), 1), -1.0);
-        assert_eq!(transition_direction(Some(1), 1), 0.0);
+        // Neighbor card shifts by spacing and scales down gently
+        let (ncx, _, ncw, _, nalpha) =
+            compute_card_rect(2, 1.0, 0.0, 1000.0, 195.0, CarouselPosition::Bottom);
+        assert!(ncw < cw && nalpha < alpha && ncx > cx);
+
+        // Thumbnail aspect ratio matches contain-fit inside card bounds
+        let (tx, ty, tw, th) = compute_thumb_rect_in_card(cx, cy, cw, ch, 1600.0, 800.0);
+        assert!((tw - 210.0).abs() < 0.01);
+        assert!((th - 105.0).abs() < 0.01);
+        assert!((tx - cx as f32).abs() < 0.01);
+        assert!((ty - (cy as f32 + 25.5)).abs() < 0.01);
+
+        // Stage hero target respects outer padding while centering screenshot
+        let (hx, hy, hw, hh) =
+            compute_hero_target_rect(100.0, 50.0, 832.0, 632.0, 16.0, 1600.0, 800.0);
+        assert_eq!((hx, hy, hw, hh), (116.0, 166.0, 800.0, 400.0));
 
         // Wide texture in taller box fits width and centers vertically
         let (x, y, w, h) = compute_contain_rect(800.0, 600.0, 1600.0, 800.0);
