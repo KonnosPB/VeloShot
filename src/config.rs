@@ -138,6 +138,40 @@ impl CarouselPosition {
     }
 }
 
+/// Visual presentation & animation style of the history carousel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CarouselStyle {
+    #[default]
+    BellCurve,
+    HeroMorph,
+    Classic,
+}
+
+impl CarouselStyle {
+    pub const ALL: [CarouselStyle; 3] = [
+        CarouselStyle::BellCurve,
+        CarouselStyle::HeroMorph,
+        CarouselStyle::Classic,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CarouselStyle::BellCurve => tr("Gauß-Glocke", "Bell Curve (Gaussian)"),
+            CarouselStyle::HeroMorph => tr("Herausfliegen", "Hero Fly-Out"),
+            CarouselStyle::Classic => tr("Klassisch (Ohne Animation)", "Classic (No Animation)"),
+        }
+    }
+
+    pub fn from_index(idx: u32) -> Self {
+        Self::ALL.get(idx as usize).copied().unwrap_or_default()
+    }
+
+    pub fn to_index(self) -> u32 {
+        Self::ALL.iter().position(|&s| s == self).unwrap_or(0) as u32
+    }
+}
+
 /// Action to take immediately after completing a screenshot region selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -310,6 +344,8 @@ pub fn default_custom_delay_secs() -> u64 {
 #[serde(default)]
 pub struct AppConfig {
     pub language: Language,
+    #[serde(default)]
+    pub carousel_style: CarouselStyle,
     pub carousel_position: CarouselPosition,
     pub max_history: usize,
     pub after_capture: AfterCaptureAction,
@@ -337,6 +373,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             language: Language::Auto,
+            carousel_style: CarouselStyle::BellCurve,
             carousel_position: CarouselPosition::Bottom,
             max_history: 25,
             after_capture: AfterCaptureAction::OpenEditor,
@@ -487,6 +524,7 @@ mod tests {
 
         let mut cfg = AppConfig {
             language: Language::En,
+            carousel_style: CarouselStyle::HeroMorph,
             carousel_position: CarouselPosition::Right,
             max_history: 999,
             after_capture: AfterCaptureAction::OpenCarousel,
@@ -508,6 +546,7 @@ mod tests {
 
         cfg.sanitize();
         assert_eq!(loaded.language, Language::En);
+        assert_eq!(loaded.carousel_style, CarouselStyle::HeroMorph);
         assert_eq!(loaded.carousel_position, CarouselPosition::Bottom);
         assert_eq!(loaded.max_history, 200);
         assert_eq!(loaded.after_capture, AfterCaptureAction::OpenCarousel);
@@ -526,6 +565,7 @@ mod tests {
     fn default_save_dir_and_indices() {
         let def = AppConfig::default();
         assert_eq!(def.language, Language::Auto);
+        assert_eq!(def.carousel_style, CarouselStyle::BellCurve);
         assert_eq!(def.export_format, ExportFormat::Png);
         assert_eq!(def.editor_icon_size, EditorIconSize::Medium);
         assert_eq!(def.custom_delay_secs, 5);
@@ -534,6 +574,9 @@ mod tests {
 
         for lang in Language::ALL {
             assert_eq!(Language::from_index(lang.to_index()), lang);
+        }
+        for style in CarouselStyle::ALL {
+            assert_eq!(CarouselStyle::from_index(style.to_index()), style);
         }
         for pos in CarouselPosition::ALL {
             assert_eq!(CarouselPosition::from_index(pos.to_index()), pos);
@@ -611,6 +654,7 @@ auto_copy_clipboard = true
         let _ = fs::remove_file(&tmp);
 
         assert_eq!(loaded.language, Language::De);
+        assert_eq!(loaded.carousel_style, CarouselStyle::BellCurve);
         assert_eq!(loaded.max_history, 15);
         assert_eq!(loaded.export_format, ExportFormat::Png);
         assert_eq!(loaded.editor_icon_size, EditorIconSize::Medium);

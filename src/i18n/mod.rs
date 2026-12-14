@@ -430,6 +430,11 @@ mod tests {
         "Copy",
         "Edit",
         "Delete",
+        "Carousel Style",
+        "Choose between Bell Curve, Hero Fly-Out, or minimal Classic view",
+        "Bell Curve (Gaussian)",
+        "Hero Fly-Out",
+        "Classic (No Animation)",
     ];
 
     #[test]

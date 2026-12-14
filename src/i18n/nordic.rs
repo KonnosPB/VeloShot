@@ -1481,6 +1481,41 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
         "Copy" => pick(lang, "Kopiera", "Kopiér", "Kopier", "Kopioi"),
         "Edit" => pick(lang, "Redigera", "Rediger", "Rediger", "Muokkaa"),
         "Delete" => pick(lang, "Ta bort", "Slet", "Slett", "Poista"),
+        "Carousel Style" => pick(
+            lang,
+            "Karusellstil",
+            "Karruselstil",
+            "Karusellstil",
+            "Karusellin tyyli",
+        ),
+        "Choose between Bell Curve, Hero Fly-Out, or minimal Classic view" => pick(
+            lang,
+            "Välj mellan Gaussklocka, Utflygning eller klassisk vy utan animering",
+            "Vælg mellem Gauss-klokke, Udflyvning eller klassisk visning uden animation",
+            "Velg mellom Gauss-klokke, Utflyging eller klassisk visning uten animasjon",
+            "Valitse Gaussin käyrä, Esille liukuva tai perinteinen näkymä ilman animaatiota",
+        ),
+        "Bell Curve (Gaussian)" => pick(
+            lang,
+            "Gaussklocka",
+            "Gauss-klokke",
+            "Gauss-klokke",
+            "Gaussin käyrä",
+        ),
+        "Hero Fly-Out" => pick(
+            lang,
+            "Utflygning",
+            "Udflyvning",
+            "Utflyging",
+            "Esille liukuva",
+        ),
+        "Classic (No Animation)" => pick(
+            lang,
+            "Klassisk (Utan animering)",
+            "Klassisk (Uden animation)",
+            "Klassisk (Uten animasjon)",
+            "Perinteinen (Ei animaatiota)",
+        ),
 
         _ => None,
     }

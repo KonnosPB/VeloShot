@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- **Unified Gaussian Bell-Curve Carousel:** Replaced the split upper-preview + bottom-strip carousel with a single 60+ FPS GPU-rendered Gaussian bell-curve stage (`BellCarouselCanvas` + `gsk::ScalingFilter::Trilinear` + `asinh` compressed spacing) where the active screenshot stands large at the center peak, outer neighbors taper monotonically outward along the bell arch, and a sleek compact glass control HUD sits cleanly along the edge.
+- **Enlarged Gaussian Bell-Curve Carousel & 3 Selectable Carousel Styles:** Enlarged the center peak hero in the default **Bell Curve (Gaussian)** carousel (up to `62%` stage width / `90%` height without an artificial upper pixel clamp for crisp HiDPI display) and added a configurable **Carousel Style** preference (localized in all 17 languages) offering **Bell Curve (Gaussian)** (default), **Hero Fly-Out** (frameless GPU fly-out & return-to-tile animation), and **Classic (No Animation)** (minimal static framed preview + strip with zero animations).
 
 ## [0.2.5] - 2026-12-13
 

@@ -10,8 +10,8 @@ use libadwaita as adw;
 
 use crate::clipboard::copy_text_to_clipboard;
 use crate::config::{
-    APP_ID, AfterCaptureAction, AppConfig, CarouselPosition, DelayedCaptureMode, Language,
-    default_filename_pattern,
+    APP_ID, AfterCaptureAction, AppConfig, CarouselPosition, CarouselStyle, DelayedCaptureMode,
+    Language, default_filename_pattern,
 };
 use crate::i18n::tr;
 use crate::ui::{AppState, plain_toast};
@@ -214,6 +214,27 @@ fn build_preferences_page(
             "Placement of the history carousel and maximum number of stored screenshots.",
         ))
         .build();
+
+    let style_labels: Vec<&str> = CarouselStyle::ALL.iter().map(|s| s.label()).collect();
+    let style_model = StringList::new(&style_labels);
+    let style_row = adw::ComboRow::builder()
+        .title(tr("Karussell-Stil", "Carousel Style"))
+        .subtitle(tr(
+            "Wähle zwischen Gauß-Glocke, Herausfliegen oder schlichter klassischer Ansicht",
+            "Choose between Bell Curve, Hero Fly-Out, or minimal Classic view",
+        ))
+        .model(&style_model)
+        .selected(state.config.borrow().carousel_style.to_index())
+        .build();
+
+    let state_style = state.clone();
+    style_row.connect_selected_notify(move |row| {
+        let style = CarouselStyle::from_index(row.selected());
+        let mut cfg = state_style.config.borrow_mut();
+        cfg.carousel_style = style;
+        let _ = cfg.save();
+    });
+    carousel_group.add(&style_row);
 
     let position_labels: Vec<&str> = CarouselPosition::ALL.iter().map(|p| p.label()).collect();
     let position_model = StringList::new(&position_labels);

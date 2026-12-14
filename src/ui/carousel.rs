@@ -1,4 +1,4 @@
-//! 60+ FPS interactive screenshot history carousel supporting all 5 screen positions.
+//! 60+ FPS interactive screenshot history carousel supporting Bell Curve, Hero Fly-Out, and Classic modes.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -9,7 +9,7 @@ use libadwaita as adw;
 use libadwaita::prelude::AnimationExt;
 
 use crate::clipboard::copy_rgba_to_clipboard;
-use crate::config::CarouselPosition;
+use crate::config::{CarouselPosition, CarouselStyle};
 use crate::history::HistoryItem;
 use crate::i18n::tr;
 use crate::ui::{AppState, editor, icons, plain_toast, preferences, trigger_capture_flow};
@@ -72,18 +72,77 @@ impl CarouselState {
         self.thumb_cache.get(&item.id)
     }
 
-    fn ensure_preview_loaded(&mut self, store: &crate::history::HistoryStore, item: &HistoryItem) {
+    fn ensure_preview_loaded(
+        &mut self,
+        store: &crate::history::HistoryStore,
+        item: &HistoryItem,
+    ) -> Option<gdk::Texture> {
         if !self.preview_cache.contains_key(&item.id)
             && let Ok(tex) = gdk::Texture::from_filename(store.image_path(item))
         {
             self.preview_cache.insert(item.id.clone(), tex);
         }
+        self.preview_cache.get(&item.id).cloned()
     }
 }
 
-/// Opens the interactive Gaussian bell-curve history carousel at the user-configured position.
+#[derive(Clone)]
+enum CarouselView {
+    Bell {
+        stage: BellCarouselCanvas,
+    },
+    HeroMorph {
+        overlay: gtk4::Overlay,
+        stage: gtk4::Box,
+        strip: StripCanvas,
+        hero: HeroMorphCanvas,
+    },
+    Classic {
+        stage: gtk4::Box,
+        preview_card: gtk4::Box,
+        preview: ClassicPreviewCanvas,
+        strip: StripCanvas,
+    },
+}
+
+impl CarouselView {
+    fn queue_draw(&self) {
+        match self {
+            Self::Bell { stage } => stage.queue_draw(),
+            Self::HeroMorph { strip, hero, .. } => {
+                strip.queue_draw();
+                hero.queue_draw();
+            }
+            Self::Classic { preview, strip, .. } => {
+                preview.queue_draw();
+                strip.queue_draw();
+            }
+        }
+    }
+
+    fn stage_widget(&self) -> gtk4::Widget {
+        match self {
+            Self::Bell { stage } => stage.clone().upcast(),
+            Self::HeroMorph { stage, .. } | Self::Classic { stage, .. } => stage.clone().upcast(),
+        }
+    }
+
+    fn focus_widget(&self) -> gtk4::Widget {
+        match self {
+            Self::Bell { stage } => stage.clone().upcast(),
+            Self::HeroMorph { strip, .. } | Self::Classic { strip, .. } => strip.clone().upcast(),
+        }
+    }
+}
+
+/// Opens the interactive history carousel in the configured presentation style and screen position.
 pub fn open_carousel(state: AppState) {
-    let position = state.config.borrow().carousel_position;
+    let (position, style) = {
+        let cfg = state.config.borrow();
+        (cfg.carousel_position, cfg.carousel_style)
+    };
+    let animated = style != CarouselStyle::Classic;
+    let is_vert = position.is_vertical();
     let items = state.store.list();
     let cstate = Rc::new(RefCell::new(CarouselState::new(items)));
 
@@ -110,7 +169,7 @@ pub fn open_carousel(state: AppState) {
         .build();
 
     let content_frame = gtk4::Box::builder()
-        .orientation(if position.is_vertical() {
+        .orientation(if is_vert {
             gtk4::Orientation::Horizontal
         } else {
             gtk4::Orientation::Vertical
@@ -125,13 +184,6 @@ pub fn open_carousel(state: AppState) {
         .build();
     backdrop.append(&content_frame);
 
-    let is_vert = position.is_vertical();
-    let bell_stage = BellCarouselCanvas::new(is_vert);
-    bell_stage.bind(&cstate, &state.store);
-    bell_stage.add_css_class("carousel-preview-stage");
-    bell_stage.set_can_focus(true);
-    bell_stage.set_focusable(true);
-
     let enter_class = match position {
         CarouselPosition::Top => "entering-top",
         CarouselPosition::Bottom => "entering-bottom",
@@ -139,23 +191,107 @@ pub fn open_carousel(state: AppState) {
         CarouselPosition::Right => "entering-right",
         CarouselPosition::Center => "entering-center",
     };
-    let dock = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .spacing(10)
-        .css_classes(["carousel-dock", enter_class])
-        .build();
+    let dock = if animated {
+        gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(10)
+            .css_classes(["carousel-dock", enter_class])
+            .build()
+    } else {
+        gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(10)
+            .css_classes(["carousel-dock"])
+            .build()
+    };
     dock.set_vexpand(is_vert);
     dock.set_hexpand(!is_vert);
     configure_dock_placement(&dock, position);
+
+    let view = match style {
+        CarouselStyle::BellCurve => {
+            let bell = BellCarouselCanvas::new(is_vert);
+            bell.bind(&cstate, &state.store);
+            bell.add_css_class("carousel-preview-stage");
+            bell.set_can_focus(true);
+            bell.set_focusable(true);
+            CarouselView::Bell { stage: bell }
+        }
+        CarouselStyle::HeroMorph => {
+            let hero_overlay = gtk4::Overlay::builder().hexpand(true).vexpand(true).build();
+            hero_overlay.set_child(Some(&backdrop));
+
+            let preview_stage = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Vertical)
+                .hexpand(true)
+                .vexpand(true)
+                .css_classes(["carousel-preview-stage"])
+                .build();
+
+            let hero = HeroMorphCanvas::new();
+            hero.set_can_target(false);
+            hero_overlay.add_overlay(&hero);
+
+            let strip = StripCanvas::new(position, true);
+            strip.set_can_focus(true);
+            strip.set_focusable(true);
+            strip.set_margin_top(if is_vert { 0 } else { 10 });
+            strip.bind(&cstate, &state.store, Some(&hero));
+            hero.bind_layout(&hero_overlay, &preview_stage, &strip, &cstate, position);
+
+            CarouselView::HeroMorph {
+                overlay: hero_overlay,
+                stage: preview_stage,
+                strip,
+                hero,
+            }
+        }
+        CarouselStyle::Classic => {
+            let preview_stage = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Vertical)
+                .hexpand(true)
+                .vexpand(true)
+                .css_classes(["carousel-preview-stage"])
+                .build();
+            let preview_card = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Vertical)
+                .hexpand(true)
+                .vexpand(true)
+                .halign(gtk4::Align::Fill)
+                .valign(gtk4::Align::Fill)
+                .css_classes(["carousel-preview-card"])
+                .build();
+            let preview = ClassicPreviewCanvas::new();
+            preview_card.append(&preview);
+            preview_stage.append(&preview_card);
+
+            let strip = StripCanvas::new(position, false);
+            strip.set_can_focus(true);
+            strip.set_focusable(true);
+            strip.set_margin_top(if is_vert { 0 } else { 10 });
+            strip.bind(&cstate, &state.store, None);
+
+            CarouselView::Classic {
+                stage: preview_stage,
+                preview_card,
+                preview,
+                strip,
+            }
+        }
+    };
 
     let meta_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(2)
         .halign(gtk4::Align::Start)
-        .valign(if is_vert {
-            gtk4::Align::End
+        .valign(if is_vert || style == CarouselStyle::BellCurve {
+            if is_vert {
+                gtk4::Align::End
+            } else {
+                gtk4::Align::Center
+            }
         } else {
-            gtk4::Align::Center
+            gtk4::Align::End
         })
         .build();
 
@@ -163,12 +299,10 @@ pub fn open_carousel(state: AppState) {
         .css_classes(["carousel-date"])
         .halign(gtk4::Align::Start)
         .build();
-
     let counter_lbl = gtk4::Label::builder()
         .css_classes(["carousel-counter"])
         .halign(gtk4::Align::Start)
         .build();
-
     meta_box.append(&date_lbl);
     meta_box.append(&counter_lbl);
 
@@ -183,7 +317,7 @@ pub fn open_carousel(state: AppState) {
 
     // Action bar buttons
     let actions = gtk4::Box::builder()
-        .orientation(if position.is_vertical() {
+        .orientation(if is_vert {
             gtk4::Orientation::Vertical
         } else {
             gtk4::Orientation::Horizontal
@@ -239,7 +373,7 @@ pub fn open_carousel(state: AppState) {
         .tooltip_text(tr("Einstellungen (,)", "Preferences (,)"))
         .css_classes(["carousel-action-btn"])
         .build();
-    let flip_btn = if !position.is_vertical() {
+    let flip_btn = if !is_vert {
         let tooltip = format!(
             "{} (F / Tab)",
             tr(
@@ -271,7 +405,12 @@ pub fn open_carousel(state: AppState) {
     actions.append(&row_primary);
     actions.append(&row_secondary);
 
-    if position.is_vertical() {
+    let dock_strip: Option<&StripCanvas> = match &view {
+        CarouselView::Bell { .. } => None,
+        CarouselView::HeroMorph { strip, .. } | CarouselView::Classic { strip, .. } => Some(strip),
+    };
+
+    if is_vert {
         let top_close = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .halign(gtk4::Align::End)
@@ -280,13 +419,20 @@ pub fn open_carousel(state: AppState) {
             .build();
         top_close.append(&close_btn);
         dock.append(&top_close);
-        actions.set_vexpand(true);
+        if let Some(strip) = dock_strip {
+            dock.append(strip);
+        } else {
+            actions.set_vexpand(true);
+        }
         dock.append(&actions);
         meta_box.set_margin_start(14);
         meta_box.set_margin_end(12);
         meta_box.set_margin_bottom(12);
         dock.append(&meta_box);
     } else {
+        if let Some(strip) = dock_strip {
+            dock.append(strip);
+        }
         let hints_row = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(10)
@@ -326,7 +472,7 @@ pub fn open_carousel(state: AppState) {
         let footer = gtk4::CenterBox::builder()
             .margin_start(18)
             .margin_end(14)
-            .margin_top(12)
+            .margin_top(if dock_strip.is_some() { 0 } else { 12 })
             .margin_bottom(12)
             .build();
         footer.set_start_widget(Some(&meta_box));
@@ -335,17 +481,23 @@ pub fn open_carousel(state: AppState) {
         dock.append(&footer);
     }
 
+    let stage_widget = view.stage_widget();
     match position {
         CarouselPosition::Top | CarouselPosition::Left => {
             content_frame.append(&dock);
-            content_frame.append(&bell_stage);
+            content_frame.append(&stage_widget);
         }
         CarouselPosition::Bottom | CarouselPosition::Right | CarouselPosition::Center => {
-            content_frame.append(&bell_stage);
+            content_frame.append(&stage_widget);
             content_frame.append(&dock);
         }
     }
-    toast_overlay.set_child(Some(&backdrop));
+
+    if let CarouselView::HeroMorph { overlay, .. } = &view {
+        toast_overlay.set_child(Some(overlay));
+    } else {
+        toast_overlay.set_child(Some(&backdrop));
+    }
 
     // Single reused worker on Tokio's blocking pool for neighbor full-res preloading
     let (preload_job_tx, preload_job_rx) =
@@ -376,7 +528,7 @@ pub fn open_carousel(state: AppState) {
     }
     {
         let cstate_preload = Rc::clone(&cstate);
-        let stage_preload = bell_stage.clone();
+        let view_preload = view.clone();
         glib::spawn_future_local(async move {
             while let Ok((id, w, h, raw)) = preload_rx.recv().await {
                 let mut st = cstate_preload.borrow_mut();
@@ -394,19 +546,19 @@ pub fn open_carousel(state: AppState) {
                     .upcast::<gdk::Texture>();
                     st.preview_cache.insert(id, tex);
                     drop(st);
-                    stage_preload.queue_draw();
+                    view_preload.queue_draw();
                 }
             }
         });
     }
 
-    // Helper to refresh counter label, date, full-res preview preloading, and button sensitivity
+    // Refresh counter label, date, active preview, preloading, and button sensitivity
     let update_ui_meta = {
         let cstate = Rc::clone(&cstate);
         let store = state.store.clone();
         let counter_lbl = counter_lbl.clone();
         let date_lbl = date_lbl.clone();
-        let stage = bell_stage.clone();
+        let view = view.clone();
         let preload_job_tx = preload_job_tx.clone();
         let copy_btn = copy_btn.clone();
         let edit_btn = edit_btn.clone();
@@ -422,7 +574,23 @@ pub fn open_carousel(state: AppState) {
                 let summary = format!("{} / {}  •  {}×{}", sel + 1, total, item.width, item.height);
                 counter_lbl.set_text(&summary);
                 date_lbl.set_text(&time_str);
-                st.ensure_preview_loaded(&store, &item);
+                let tex = st.ensure_preview_loaded(&store, &item);
+                match &view {
+                    CarouselView::Bell { .. } => {}
+                    CarouselView::HeroMorph { hero, .. } => {
+                        hero.set_preview(&item.id, tex);
+                    }
+                    CarouselView::Classic {
+                        preview_card,
+                        preview,
+                        ..
+                    } => {
+                        st.visual_index = sel as f64;
+                        st.visual_velocity = 0.0;
+                        preview.set_preview(tex);
+                        preview_card.set_visible(true);
+                    }
+                }
                 schedule_neighbor_preloads(&mut st, &store, &preload_job_tx);
             } else {
                 date_lbl.set_text(tr("Verlauf", "History"));
@@ -430,9 +598,21 @@ pub fn open_carousel(state: AppState) {
                     "Keine Screenshots vorhanden",
                     "No screenshots in history",
                 ));
+                match &view {
+                    CarouselView::Bell { .. } => {}
+                    CarouselView::HeroMorph { hero, .. } => hero.clear(),
+                    CarouselView::Classic {
+                        preview_card,
+                        preview,
+                        ..
+                    } => {
+                        preview.set_preview(None);
+                        preview_card.set_visible(false);
+                    }
+                }
             }
             drop(st);
-            stage.queue_draw();
+            view.queue_draw();
             copy_btn.set_sensitive(has_items);
             edit_btn.set_sensitive(has_items);
             save_btn.set_sensitive(has_items);
@@ -441,42 +621,50 @@ pub fn open_carousel(state: AppState) {
     };
     update_ui_meta();
 
-    // 60+ FPS critically damped spring physics tick callback driving the Gaussian bell-curve stage
-    let cstate_tick = Rc::clone(&cstate);
-    bell_stage.add_tick_callback(move |stage, clock| {
-        let now = clock.frame_time();
-        let opening = stage.tick_open(now);
-        let mut st = cstate_tick.borrow_mut();
-        let dt = match st.last_frame_us {
-            Some(prev) => ((now - prev) as f64 / 1_000_000.0).clamp(0.001, 0.033),
-            None => 1.0 / 60.0,
-        };
-        st.last_frame_us = Some(now);
+    // 60+ FPS tick callback for animated modes (BellCurve and HeroMorph)
+    if animated {
+        let cstate_tick = Rc::clone(&cstate);
+        let view_tick = view.clone();
+        view.focus_widget().add_tick_callback(move |_, clock| {
+            let now = clock.frame_time();
+            let mut needs_redraw = match &view_tick {
+                CarouselView::Bell { stage } => stage.tick_open(now),
+                CarouselView::HeroMorph { hero, .. } => hero.tick(now),
+                CarouselView::Classic { .. } => false,
+            };
 
-        let target = st.selected as f64;
-        let diff = target - st.visual_index;
-        let mut needs_redraw = opening;
-        if diff.abs() > 0.001 || st.visual_velocity.abs() > 0.002 {
-            let stiffness = 190.0;
-            let damping = 24.0;
-            let accel = stiffness * diff - damping * st.visual_velocity;
-            st.visual_velocity += accel * dt;
-            st.visual_index += st.visual_velocity * dt;
-            if (target - st.visual_index).abs() <= 0.001 && st.visual_velocity.abs() <= 0.002 {
-                st.visual_index = target;
-                st.visual_velocity = 0.0;
+            let mut st = cstate_tick.borrow_mut();
+            let dt = match st.last_frame_us {
+                Some(prev) => ((now - prev) as f64 / 1_000_000.0).clamp(0.001, 0.033),
+                None => 1.0 / 60.0,
+            };
+            st.last_frame_us = Some(now);
+
+            let target = st.selected as f64;
+            let diff = target - st.visual_index;
+            if diff.abs() > 0.001 || st.visual_velocity.abs() > 0.002 {
+                let stiffness = 190.0;
+                let damping = 24.0;
+                let accel = stiffness * diff - damping * st.visual_velocity;
+                st.visual_velocity += accel * dt;
+                st.visual_index += st.visual_velocity * dt;
+                if (target - st.visual_index).abs() <= 0.001 && st.visual_velocity.abs() <= 0.002 {
+                    st.visual_index = target;
+                    st.visual_velocity = 0.0;
+                }
+                needs_redraw = true;
             }
-            needs_redraw = true;
-        }
-        let hovered = st.hovered_index;
-        if step_hover_lifts(&mut st.hover_lifts, hovered, dt) {
-            needs_redraw = true;
-        }
-        if needs_redraw {
-            stage.queue_draw();
-        }
-        glib::ControlFlow::Continue
-    });
+            let hovered = st.hovered_index;
+            if step_hover_lifts(&mut st.hover_lifts, hovered, dt) {
+                needs_redraw = true;
+            }
+            drop(st);
+            if needs_redraw {
+                view_tick.queue_draw();
+            }
+            glib::ControlFlow::Continue
+        });
+    }
 
     // Actions closures
     let copy_flash_gen = Rc::new(Cell::new(0_u64));
@@ -594,7 +782,7 @@ pub fn open_carousel(state: AppState) {
     let do_delete = Rc::new({
         let cstate = Rc::clone(&cstate);
         let store = state.store.clone();
-        let stage = bell_stage.clone();
+        let view = view.clone();
         let update_ui_meta = update_ui_meta.clone();
         let toast_overlay = toast_overlay.clone();
         move || {
@@ -618,7 +806,7 @@ pub fn open_carousel(state: AppState) {
                 st.visual_index = st.selected as f64;
                 drop(st);
                 update_ui_meta();
-                stage.queue_draw();
+                view.queue_draw();
             }
         }
     });
@@ -655,6 +843,7 @@ pub fn open_carousel(state: AppState) {
             preferences::open_preferences(state_prefs.clone(), Some(win_prefs.upcast_ref()));
         });
     }
+
     let flip_css = gtk4::CssProvider::new();
     if let Some(display) = gdk::Display::default() {
         gtk4::style_context_add_provider_for_display(
@@ -676,14 +865,15 @@ pub fn open_carousel(state: AppState) {
         });
     }
 
-    let do_flip: Option<Rc<dyn Fn()>> = if !position.is_vertical() {
+    let do_flip: Option<Rc<dyn Fn()>> = if !is_vert {
         let at_bottom = Rc::new(Cell::new(position != CarouselPosition::Top));
         let cur_dock_ty = Rc::new(Cell::new(0.0_f64));
         let cur_preview_ty = Rc::new(Cell::new(0.0_f64));
         let active_anim: Rc<RefCell<Option<adw::SpringAnimation>>> = Rc::new(RefCell::new(None));
         let anim_gen = Rc::new(Cell::new(0_u64));
         let dock_flip = dock.clone();
-        let preview_flip = bell_stage.clone();
+        let preview_flip = view.stage_widget();
+        let view_flip = view.clone();
         let frame_flip = content_frame.clone();
         let state_flip = state.clone();
         let flip_css = flip_css.clone();
@@ -720,6 +910,12 @@ pub fn open_carousel(state: AppState) {
                 cfg.carousel_position = next_pos;
                 let _ = cfg.save();
             }
+            if let CarouselView::HeroMorph { hero, strip, .. } = &view_flip {
+                hero.set_position(next_pos);
+                strip.set_position(next_pos);
+            } else if let CarouselView::Classic { strip, .. } = &view_flip {
+                strip.set_position(next_pos);
+            }
 
             let (delta_dock, delta_preview) = compute_flip_deltas(
                 old_dock_y,
@@ -739,6 +935,11 @@ pub fn open_carousel(state: AppState) {
                 frame_flip.reorder_child_after(&preview_flip, Some(&dock_flip));
             }
 
+            if !animated {
+                view_flip.queue_draw();
+                return;
+            }
+
             dock_flip.add_css_class("flipping");
             preview_flip.add_css_class("flipping");
             cur_dock_ty.set(delta_dock);
@@ -748,12 +949,16 @@ pub fn open_carousel(state: AppState) {
             let flip_css_tick = flip_css.clone();
             let cur_dock_tick = Rc::clone(&cur_dock_ty);
             let cur_preview_tick = Rc::clone(&cur_preview_ty);
+            let view_anim = view_flip.clone();
             let target = adw::CallbackAnimationTarget::new(move |val| {
                 let d_ty = delta_dock * val;
                 let p_ty = delta_preview * val;
                 cur_dock_tick.set(d_ty);
                 cur_preview_tick.set(p_ty);
                 apply_flip_css(&flip_css_tick, d_ty, p_ty);
+                if matches!(view_anim, CarouselView::HeroMorph { .. }) {
+                    view_anim.queue_draw();
+                }
             });
 
             let anim = adw::SpringAnimation::new(
@@ -771,6 +976,7 @@ pub fn open_carousel(state: AppState) {
             let cur_preview_done = Rc::clone(&cur_preview_ty);
             let flip_css_done = flip_css.clone();
             let active_anim_done = Rc::clone(&active_anim);
+            let view_done = view_flip.clone();
             anim.connect_done(move |_| {
                 if anim_gen_done.get() == my_gen {
                     dock_done.remove_css_class("flipping");
@@ -779,7 +985,7 @@ pub fn open_carousel(state: AppState) {
                     cur_preview_done.set(0.0);
                     flip_css_done.load_from_string("");
                     *active_anim_done.borrow_mut() = None;
-                    preview_done.queue_draw();
+                    view_done.queue_draw();
                 }
             });
 
@@ -794,11 +1000,11 @@ pub fn open_carousel(state: AppState) {
         fb.connect_clicked(move |_| flip());
     }
 
-    // Mouse / Trackpad scroll anywhere over the carousel rides the Gaussian bell curve
+    // Mouse / Trackpad scroll anywhere over the backdrop/stage browses smoothly
     let scroll_ctrl = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::BOTH_AXES);
     let scroll_accum = Rc::new(Cell::new(0.0_f64));
     let cstate_scroll = Rc::clone(&cstate);
-    let stage_scroll = bell_stage.clone();
+    let view_scroll = view.clone();
     let update_scroll = update_ui_meta.clone();
     scroll_ctrl.connect_scroll(move |_, dx, dy| {
         let delta = if dy.abs() > dx.abs() { dy } else { dx };
@@ -807,12 +1013,12 @@ pub fn open_carousel(state: AppState) {
             scroll_accum.set(0.0);
             cstate_scroll.borrow_mut().move_selection(1);
             update_scroll();
-            stage_scroll.queue_draw();
+            view_scroll.queue_draw();
         } else if next <= -0.45 {
             scroll_accum.set(0.0);
             cstate_scroll.borrow_mut().move_selection(-1);
             update_scroll();
-            stage_scroll.queue_draw();
+            view_scroll.queue_draw();
         } else {
             scroll_accum.set(next);
         }
@@ -820,11 +1026,12 @@ pub fn open_carousel(state: AppState) {
     });
     backdrop.add_controller(scroll_ctrl);
 
-    // Smooth card hover tracking & pointer cursor on the Gaussian bell-curve stage
+    // Smooth card hover tracking & pointer cursor on the interactive card canvas
+    let interactive_widget = view.focus_widget();
     let motion_ctrl = gtk4::EventControllerMotion::new();
     let update_hover = Rc::new({
         let cstate = Rc::clone(&cstate);
-        let stage = bell_stage.clone();
+        let widget = interactive_widget.clone();
         move |pos: Option<(f64, f64)>| {
             let mut st = cstate.borrow_mut();
             let next_hover = pos.and_then(|(px, py)| {
@@ -839,11 +1046,11 @@ pub fn open_carousel(state: AppState) {
                 st.hovered_index = next_hover;
                 drop(st);
                 if next_hover.is_some() {
-                    stage.set_cursor(gdk::Cursor::from_name("pointer", None).as_ref());
+                    widget.set_cursor(gdk::Cursor::from_name("pointer", None).as_ref());
                 } else {
-                    stage.set_cursor(None);
+                    widget.set_cursor(None);
                 }
-                stage.queue_draw();
+                widget.queue_draw();
             }
         }
     });
@@ -859,64 +1066,193 @@ pub fn open_carousel(state: AppState) {
         let hover_leave = Rc::clone(&update_hover);
         motion_ctrl.connect_leave(move |_| hover_leave(None));
     }
-    bell_stage.add_controller(motion_ctrl);
+    interactive_widget.add_controller(motion_ctrl);
 
-    // Click card to climb to bell peak; double-click to edit; click empty sky to close
-    let click_stage = gtk4::GestureClick::new();
-    let cstate_click = Rc::clone(&cstate);
-    let stage_click = bell_stage.clone();
-    let update_click = update_ui_meta.clone();
-    let do_edit_click = Rc::clone(&do_edit);
-    let win_stage_click = window.clone();
-    click_stage.connect_pressed(move |gesture, n_press, x, y| {
-        gesture.set_state(gtk4::EventSequenceState::Claimed);
-        let hit = {
-            let st = cstate_click.borrow();
-            st.card_rects
-                .iter()
-                .find(|(_, cx, cy, cw, ch)| {
-                    x >= *cx && x <= *cx + *cw && y >= *cy && y <= *cy + *ch
-                })
-                .map(|(idx, _, _, _, _)| *idx)
-        };
-        if let Some(idx) = hit {
-            cstate_click.borrow_mut().selected = idx;
-            update_click();
-            stage_click.queue_draw();
-            if n_press >= 2 {
-                do_edit_click();
-            }
-        } else {
-            win_stage_click.close();
-        }
-    });
-    bell_stage.add_controller(click_stage);
+    // Wire card click, preview double-click, and outside-click close per style
+    match &view {
+        CarouselView::Bell { stage } => {
+            let click_stage = gtk4::GestureClick::new();
+            let cstate_click = Rc::clone(&cstate);
+            let stage_click = stage.clone();
+            let update_click = update_ui_meta.clone();
+            let do_edit_click = Rc::clone(&do_edit);
+            let win_stage_click = window.clone();
+            click_stage.connect_pressed(move |gesture, n_press, x, y| {
+                gesture.set_state(gtk4::EventSequenceState::Claimed);
+                let hit = {
+                    let st = cstate_click.borrow();
+                    st.card_rects
+                        .iter()
+                        .find(|(_, cx, cy, cw, ch)| {
+                            x >= *cx && x <= *cx + *cw && y >= *cy && y <= *cy + *ch
+                        })
+                        .map(|(idx, _, _, _, _)| *idx)
+                };
+                if let Some(idx) = hit {
+                    cstate_click.borrow_mut().selected = idx;
+                    update_click();
+                    stage_click.queue_draw();
+                    if n_press >= 2 {
+                        do_edit_click();
+                    }
+                } else {
+                    win_stage_click.close();
+                }
+            });
+            stage.add_controller(click_stage);
 
-    // Click in outer margin outside dock & bell stage closes carousel
-    let click_outside = gtk4::GestureClick::new();
-    let dock_ref = dock.clone();
-    let stage_ref = bell_stage.clone();
-    let backdrop_ref = backdrop.clone();
-    let win_outside = window.clone();
-    click_outside.connect_pressed(move |_, _, x, y| {
-        let pt = graphene::Point::new(x as f32, y as f32);
-        let in_dock = dock_ref
-            .compute_bounds(&backdrop_ref)
-            .is_some_and(|b| b.contains_point(&pt));
-        let in_stage = stage_ref
-            .compute_bounds(&backdrop_ref)
-            .is_some_and(|b| b.contains_point(&pt));
-        if !in_dock && !in_stage {
-            win_outside.close();
+            let click_outside = gtk4::GestureClick::new();
+            let dock_ref = dock.clone();
+            let stage_ref = stage.clone();
+            let backdrop_ref = backdrop.clone();
+            let win_outside = window.clone();
+            click_outside.connect_pressed(move |_, _, x, y| {
+                let pt = graphene::Point::new(x as f32, y as f32);
+                let in_dock = dock_ref
+                    .compute_bounds(&backdrop_ref)
+                    .is_some_and(|b| b.contains_point(&pt));
+                let in_stage = stage_ref
+                    .compute_bounds(&backdrop_ref)
+                    .is_some_and(|b| b.contains_point(&pt));
+                if !in_dock && !in_stage {
+                    win_outside.close();
+                }
+            });
+            backdrop.add_controller(click_outside);
         }
-    });
-    backdrop.add_controller(click_outside);
+        CarouselView::HeroMorph {
+            overlay,
+            strip,
+            hero,
+            ..
+        } => {
+            let click_strip = gtk4::GestureClick::new();
+            let cstate_click = Rc::clone(&cstate);
+            let view_click = view.clone();
+            let update_click = update_ui_meta.clone();
+            let do_edit_click = Rc::clone(&do_edit);
+            click_strip.connect_pressed(move |_, n_press, x, y| {
+                let hit = {
+                    let st = cstate_click.borrow();
+                    st.card_rects
+                        .iter()
+                        .find(|(_, cx, cy, cw, ch)| {
+                            x >= *cx && x <= *cx + *cw && y >= *cy && y <= *cy + *ch
+                        })
+                        .map(|(idx, _, _, _, _)| *idx)
+                };
+                if let Some(idx) = hit {
+                    cstate_click.borrow_mut().selected = idx;
+                    update_click();
+                    view_click.queue_draw();
+                    if n_press >= 2 {
+                        do_edit_click();
+                    }
+                }
+            });
+            strip.add_controller(click_strip);
+
+            let click_outside = gtk4::GestureClick::new();
+            let dock_ref = dock.clone();
+            let backdrop_ref = backdrop.clone();
+            let overlay_ref = overlay.clone();
+            let hero_ref = hero.clone();
+            let do_edit_hero = Rc::clone(&do_edit);
+            let win_outside = window.clone();
+            click_outside.connect_pressed(move |_, n_press, x, y| {
+                let pt_backdrop = graphene::Point::new(x as f32, y as f32);
+                if dock_ref
+                    .compute_bounds(&backdrop_ref)
+                    .is_some_and(|b| b.contains_point(&pt_backdrop))
+                {
+                    return;
+                }
+                let in_hero = backdrop_ref
+                    .compute_point(&overlay_ref, &pt_backdrop)
+                    .and_then(|pt_overlay| {
+                        hero_ref.current_hero_rect().map(|(hx, hy, hw, hh)| {
+                            graphene::Rect::new(hx, hy, hw, hh).contains_point(&pt_overlay)
+                        })
+                    })
+                    .unwrap_or(false);
+                if in_hero {
+                    if n_press >= 2 {
+                        do_edit_hero();
+                    }
+                } else {
+                    win_outside.close();
+                }
+            });
+            backdrop.add_controller(click_outside);
+        }
+        CarouselView::Classic {
+            preview_card,
+            preview,
+            strip,
+            ..
+        } => {
+            let click_strip = gtk4::GestureClick::new();
+            let cstate_click = Rc::clone(&cstate);
+            let view_click = view.clone();
+            let update_click = update_ui_meta.clone();
+            let do_edit_click = Rc::clone(&do_edit);
+            click_strip.connect_pressed(move |_, n_press, x, y| {
+                let hit = {
+                    let st = cstate_click.borrow();
+                    st.card_rects
+                        .iter()
+                        .find(|(_, cx, cy, cw, ch)| {
+                            x >= *cx && x <= *cx + *cw && y >= *cy && y <= *cy + *ch
+                        })
+                        .map(|(idx, _, _, _, _)| *idx)
+                };
+                if let Some(idx) = hit {
+                    cstate_click.borrow_mut().selected = idx;
+                    update_click();
+                    view_click.queue_draw();
+                    if n_press >= 2 {
+                        do_edit_click();
+                    }
+                }
+            });
+            strip.add_controller(click_strip);
+
+            let click_preview = gtk4::GestureClick::new();
+            let do_edit_preview = Rc::clone(&do_edit);
+            click_preview.connect_pressed(move |_, n_press, _, _| {
+                if n_press >= 2 {
+                    do_edit_preview();
+                }
+            });
+            preview.add_controller(click_preview);
+
+            let click_outside = gtk4::GestureClick::new();
+            let dock_ref = dock.clone();
+            let preview_ref = preview_card.clone();
+            let backdrop_ref = backdrop.clone();
+            let win_outside = window.clone();
+            click_outside.connect_pressed(move |_, _, x, y| {
+                let pt = graphene::Point::new(x as f32, y as f32);
+                let in_dock = dock_ref
+                    .compute_bounds(&backdrop_ref)
+                    .is_some_and(|b| b.contains_point(&pt));
+                let in_preview = preview_ref.is_visible()
+                    && preview_ref
+                        .compute_bounds(&backdrop_ref)
+                        .is_some_and(|b| b.contains_point(&pt));
+                if !in_dock && !in_preview {
+                    win_outside.close();
+                }
+            });
+            backdrop.add_controller(click_outside);
+        }
+    }
 
     // Keyboard navigation
     let key_ctrl = gtk4::EventControllerKey::new();
     let win_key = window.clone();
     let cstate_key = Rc::clone(&cstate);
-    let stage_key = bell_stage.clone();
+    let view_key = view.clone();
     let update_key = update_ui_meta.clone();
     let do_copy_key = Rc::clone(&do_copy);
     let do_edit_key = Rc::clone(&do_edit);
@@ -935,13 +1271,13 @@ pub fn open_carousel(state: AppState) {
             gdk::Key::Left | gdk::Key::Up => {
                 cstate_key.borrow_mut().move_selection(-1);
                 update_key();
-                stage_key.queue_draw();
+                view_key.queue_draw();
                 glib::Propagation::Stop
             }
             gdk::Key::Right | gdk::Key::Down => {
                 cstate_key.borrow_mut().move_selection(1);
                 update_key();
-                stage_key.queue_draw();
+                view_key.queue_draw();
                 glib::Propagation::Stop
             }
             gdk::Key::Return | gdk::Key::KP_Enter => {
@@ -985,11 +1321,13 @@ pub fn open_carousel(state: AppState) {
     window.add_controller(key_ctrl);
 
     window.present();
-    let dock_enter = dock.clone();
-    glib::timeout_add_local_once(std::time::Duration::from_millis(16), move || {
-        dock_enter.remove_css_class(enter_class);
-    });
-    bell_stage.grab_focus();
+    if animated {
+        let dock_enter = dock.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(16), move || {
+            dock_enter.remove_css_class(enter_class);
+        });
+    }
+    interactive_widget.grab_focus();
 }
 
 fn outer_margins_from_size(width: i32, height: i32) -> (i32, i32) {
@@ -1087,6 +1425,20 @@ fn ease_out_quart(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(4)
 }
 
+fn ease_in_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) * 0.5
+    }
+}
+
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct BellCardPose {
     x: f32,
@@ -1112,19 +1464,13 @@ fn compute_bell_card_pose(
     let dist = offset.abs();
     let bell = (-(dist / 1.25).powi(2)).exp();
     let scale_raw =
-        0.14 + 0.54 * (-(dist / 0.92).powi(2)).exp() + 0.32 * (-(dist / 2.25).powi(2)).exp();
+        0.14 + 0.56 * (-(dist / 0.88).powi(2)).exp() + 0.30 * (-(dist / 2.20).powi(2)).exp();
     let scale = (scale_raw * (1.0 + hover_lift * 0.06)).clamp(0.14, 1.04);
 
     let (max_w, max_h) = if vertical {
-        (
-            (stage_w * 0.78).clamp(320.0, 1080.0),
-            (stage_h * 0.50).clamp(220.0, 620.0),
-        )
+        ((stage_w * 0.86).max(360.0), (stage_h * 0.62).max(260.0))
     } else {
-        (
-            (stage_w * 0.50).clamp(380.0, 1080.0),
-            (stage_h * 0.80).clamp(240.0, 820.0),
-        )
+        ((stage_w * 0.62).max(460.0), (stage_h * 0.90).max(300.0))
     };
     let (_, _, fit_w, fit_h) =
         compute_contain_rect(max_w as f32, max_h as f32, tex_w as f32, tex_h as f32);
@@ -1137,16 +1483,16 @@ fn compute_bell_card_pose(
     let cw = hero_w * scale;
     let ch = hero_h * scale;
     let (cx, cy) = if vertical {
-        let dy = (max_h * 0.51) * (1.38 * offset).asinh();
+        let dy = (stage_h * 0.232) * (1.46 * offset).asinh();
         (
-            stage_w * 0.5 + (1.0 - bell) * (stage_w * 0.10) - cw * 0.5 - hover_lift * 12.0,
-            stage_h * 0.5 + dy - ch * 0.5,
+            stage_w * 0.50 + (1.0 - bell) * (stage_w * 0.10) - cw * 0.5 - hover_lift * 12.0,
+            stage_h * 0.50 + dy - ch * 0.5,
         )
     } else {
-        let dx = (max_w * 0.51) * (1.38 * offset).asinh();
+        let dx = (stage_w * 0.232) * (1.46 * offset).asinh();
         (
-            stage_w * 0.5 + dx - cw * 0.5,
-            stage_h * 0.48 + (1.0 - bell) * (stage_h * 0.14) - ch * 0.5 - hover_lift * 14.0,
+            stage_w * 0.50 + dx - cw * 0.5,
+            stage_h * 0.50 + (1.0 - bell) * (stage_h * 0.12) - ch * 0.5 - hover_lift * 14.0,
         )
     };
     let alpha = (0.18 + 0.82 * (-(dist / 2.35).powi(2)).exp() + hover_lift * 0.18).clamp(0.12, 1.0);
@@ -1160,6 +1506,109 @@ fn compute_bell_card_pose(
         alpha: alpha as f32,
         corner_r: (8.0 + 8.0 * bell) as f32,
     }
+}
+
+fn compute_strip_card_rect(
+    idx: usize,
+    visual_index: f64,
+    hover_lift: f64,
+    area_w: f64,
+    area_h: f64,
+    position: CarouselPosition,
+) -> (f64, f64, f64, f64, f64) {
+    let vertical = position.is_vertical();
+    let center_x = area_w * 0.5;
+    let center_y = area_h * 0.5;
+    let base_card_w = if vertical {
+        (area_w - 36.0).clamp(140.0, 220.0)
+    } else if position == CarouselPosition::Center {
+        280.0
+    } else {
+        210.0
+    };
+    let base_card_h = if vertical {
+        132.0
+    } else if position == CarouselPosition::Center {
+        (area_h - 46.0).clamp(140.0, 220.0)
+    } else {
+        (area_h - 32.0).clamp(110.0, 156.0)
+    };
+    let spacing = if vertical {
+        base_card_h * 0.92
+    } else {
+        base_card_w * 0.92
+    };
+    let offset = idx as f64 - visual_index;
+    let dist = offset.abs();
+    let scale = (1.0 - dist * 0.14 + hover_lift * 0.03).clamp(0.62, 1.03);
+    let alpha = (1.0 - dist * 0.24 + hover_lift * 0.12).clamp(0.22, 1.0);
+    let cw = base_card_w * scale;
+    let ch = base_card_h * scale;
+    let (cx, cy) = if vertical {
+        (
+            center_x - cw * 0.5 - hover_lift * 5.0,
+            center_y + offset * spacing - ch * 0.5,
+        )
+    } else {
+        (
+            center_x + offset * spacing - cw * 0.5,
+            center_y - ch * 0.5 - hover_lift * 7.0,
+        )
+    };
+    (cx, cy, cw, ch, alpha)
+}
+
+fn compute_thumb_rect_in_card(
+    cx: f64,
+    cy: f64,
+    cw: f64,
+    ch: f64,
+    tex_w: f64,
+    tex_h: f64,
+) -> (f32, f32, f32, f32) {
+    if cw <= 0.0 || ch <= 0.0 || tex_w <= 0.0 || tex_h <= 0.0 {
+        return (cx as f32, cy as f32, cw.max(0.0) as f32, ch.max(0.0) as f32);
+    }
+    let fit = (cw / tex_w).min(ch / tex_h);
+    let dw = tex_w * fit;
+    let dh = tex_h * fit;
+    let dx = cx + (cw - dw) * 0.5;
+    let dy = cy + (ch - dh) * 0.5;
+    (dx as f32, dy as f32, dw as f32, dh as f32)
+}
+
+fn compute_hero_target_rect(
+    stage_x: f32,
+    stage_y: f32,
+    stage_w: f32,
+    stage_h: f32,
+    pad: f32,
+    tex_w: f32,
+    tex_h: f32,
+) -> (f32, f32, f32, f32) {
+    let inner_w = (stage_w - pad * 2.0).max(0.0);
+    let inner_h = (stage_h - pad * 2.0).max(0.0);
+    let (rx, ry, rw, rh) = compute_contain_rect(inner_w, inner_h, tex_w, tex_h);
+    if rw <= 0.0 || rh <= 0.0 {
+        return (stage_x + pad, stage_y + pad, 0.0, 0.0);
+    }
+    (stage_x + pad + rx, stage_y + pad + ry, rw, rh)
+}
+
+fn lerp_rect(
+    from: (f32, f32, f32, f32),
+    to: (f32, f32, f32, f32),
+    t: f32,
+    arc_y: f32,
+) -> (f32, f32, f32, f32) {
+    let t = t.clamp(0.0, 1.0);
+    let lift = arc_y * 4.0 * t * (1.0 - t);
+    (
+        from.0 + (to.0 - from.0) * t,
+        from.1 + (to.1 - from.1) * t + lift,
+        from.2 + (to.2 - from.2) * t,
+        from.3 + (to.3 - from.3) * t,
+    )
 }
 
 fn step_hover_lifts(lifts: &mut HashMap<usize, f64>, hovered: Option<usize>, dt: f64) -> bool {
@@ -1240,6 +1689,103 @@ fn compute_contain_rect(
     (dx, dy, dw, dh)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_gpu_rounded_card(
+    snapshot: &gtk4::Snapshot,
+    tex: Option<&gdk::Texture>,
+    rect: (f32, f32, f32, f32),
+    corner_r: f32,
+    border_rgba: gdk::RGBA,
+    border_w: f32,
+    tex_alpha: f32,
+    bg_alpha: f32,
+) {
+    let (x, y, rw, rh) = rect;
+    if rw <= 1.0 || rh <= 1.0 || bg_alpha <= 0.005 {
+        return;
+    }
+    let g_rect = graphene::Rect::new(x, y, rw, rh);
+    let rounded = gsk::RoundedRect::from_rect(g_rect, corner_r);
+
+    snapshot.push_rounded_clip(&rounded);
+    snapshot.append_color(&gdk::RGBA::new(0.09, 0.10, 0.13, 0.94 * bg_alpha), &g_rect);
+    if let Some(tex_ref) = tex {
+        let (rx, ry, tw, th) =
+            compute_contain_rect(rw, rh, tex_ref.width() as f32, tex_ref.height() as f32);
+        if tw > 0.0 && th > 0.0 {
+            let draw_rect = graphene::Rect::new(x + rx, y + ry, tw, th);
+            if tex_alpha < 0.999 {
+                snapshot.push_opacity(tex_alpha as f64);
+                snapshot.append_scaled_texture(tex_ref, gsk::ScalingFilter::Trilinear, &draw_rect);
+                snapshot.pop();
+            } else {
+                snapshot.append_scaled_texture(tex_ref, gsk::ScalingFilter::Trilinear, &draw_rect);
+            }
+        }
+    }
+    snapshot.pop();
+    snapshot.append_border(&rounded, &[border_w; 4], &[border_rgba; 4]);
+}
+
+fn draw_card_border_and_glow(
+    snapshot: &gtk4::Snapshot,
+    rect: (f32, f32, f32, f32),
+    corner_r: f32,
+    is_selected: bool,
+    lift: f64,
+    alpha: f32,
+) -> (gdk::RGBA, f32) {
+    if is_selected {
+        let rounded = gsk::RoundedRect::from_rect(
+            graphene::Rect::new(rect.0, rect.1, rect.2, rect.3),
+            corner_r,
+        );
+        snapshot.append_outset_shadow(
+            &rounded,
+            &gdk::RGBA::new(0.24, 0.62, 0.98, (0.30 * alpha).clamp(0.0, 0.42)),
+            0.0,
+            0.0,
+            2.5,
+            16.0,
+        );
+        (
+            gdk::RGBA::new(0.431, 0.659, 0.996, (0.96 * alpha).clamp(0.0, 1.0)),
+            2.4,
+        )
+    } else if lift > 0.02 {
+        (
+            gdk::RGBA::new(
+                0.75,
+                0.86,
+                1.0,
+                ((0.24 + lift as f32 * 0.42) * alpha).clamp(0.0, 0.90),
+            ),
+            1.5,
+        )
+    } else {
+        (
+            gdk::RGBA::new(1.0, 1.0, 1.0, (0.16 * alpha).clamp(0.0, 0.28)),
+            1.0,
+        )
+    }
+}
+
+fn draw_empty_history_hint(snapshot: &gtk4::Snapshot, widget: &gtk4::Widget, w: f32, h: f32) {
+    let msg = tr(
+        "Noch keine Screenshots in der Historie — Taste „Neu“ oder Druck drücken",
+        "No screenshots yet — click New or press Print",
+    );
+    let layout = widget.create_pango_layout(Some(msg));
+    let (pw, ph) = layout.pixel_size();
+    snapshot.save();
+    snapshot.translate(&graphene::Point::new(
+        (w - pw as f32) * 0.5,
+        (h - ph as f32) * 0.5,
+    ));
+    snapshot.append_layout(&layout, &gdk::RGBA::new(0.85, 0.87, 0.92, 0.72));
+    snapshot.restore();
+}
+
 mod bell_imp {
     use super::*;
 
@@ -1294,19 +1840,7 @@ mod bell_imp {
             st.card_rects.clear();
 
             if st.items.is_empty() {
-                let msg = tr(
-                    "Noch keine Screenshots in der Historie — Taste „Neu“ oder Druck drücken",
-                    "No screenshots yet — click New or press Print",
-                );
-                let layout = widget.create_pango_layout(Some(msg));
-                let (pw, ph) = layout.pixel_size();
-                snapshot.save();
-                snapshot.translate(&graphene::Point::new(
-                    (w - pw as f32) * 0.5,
-                    (h - ph as f32) * 0.5,
-                ));
-                snapshot.append_layout(&layout, &gdk::RGBA::new(0.85, 0.87, 0.92, 0.72));
-                snapshot.restore();
+                draw_empty_history_hint(snapshot, widget.upcast_ref(), w, h);
                 return;
             }
 
@@ -1369,6 +1903,7 @@ mod bell_imp {
 
                 let pose =
                     compute_bell_card_pose(offset, lift, w as f64, h as f64, tex_w, tex_h, vert);
+                let rect = (pose.x, pose.y, pose.w, pose.h);
                 hit_rects.push((
                     idx,
                     pose.x as f64,
@@ -1377,17 +1912,17 @@ mod bell_imp {
                     pose.h as f64,
                 ));
 
-                let rect = graphene::Rect::new(pose.x, pose.y, pose.w, pose.h);
-                let rounded = gsk::RoundedRect::from_rect(rect, pose.corner_r);
-
-                // Two-layer drop shadow + luminous blue focus halo on the active peak card
+                let rounded = gsk::RoundedRect::from_rect(
+                    graphene::Rect::new(pose.x, pose.y, pose.w, pose.h),
+                    pose.corner_r,
+                );
                 snapshot.append_outset_shadow(
                     &rounded,
                     &gdk::RGBA::new(
                         0.0,
                         0.0,
                         0.0,
-                        (0.36 * pose.bell * pose.alpha).clamp(0.0, 0.65),
+                        (0.38 * pose.bell * pose.alpha).clamp(0.0, 0.65),
                     ),
                     0.0,
                     4.0 + 16.0 * pose.bell,
@@ -1402,63 +1937,25 @@ mod bell_imp {
                     0.0,
                     4.0 + 8.0 * pose.bell,
                 );
-                if idx == selected_idx {
-                    snapshot.append_outset_shadow(
-                        &rounded,
-                        &gdk::RGBA::new(0.24, 0.62, 0.98, (0.30 * pose.alpha).clamp(0.0, 0.40)),
-                        0.0,
-                        0.0,
-                        2.5,
-                        18.0,
-                    );
-                }
 
-                snapshot.push_rounded_clip(&rounded);
-                snapshot.append_color(
-                    &gdk::RGBA::new(0.086, 0.094, 0.125, 0.94 * pose.alpha),
-                    &rect,
+                let (border_rgba, border_w) = draw_card_border_and_glow(
+                    snapshot,
+                    rect,
+                    pose.corner_r,
+                    idx == selected_idx,
+                    lift,
+                    pose.alpha,
                 );
-                if let Some(tex_ref) = tex {
-                    if pose.alpha < 0.999 {
-                        snapshot.push_opacity(pose.alpha as f64);
-                        snapshot.append_scaled_texture(
-                            &tex_ref,
-                            gsk::ScalingFilter::Trilinear,
-                            &rect,
-                        );
-                        snapshot.pop();
-                    } else {
-                        snapshot.append_scaled_texture(
-                            &tex_ref,
-                            gsk::ScalingFilter::Trilinear,
-                            &rect,
-                        );
-                    }
-                }
-                snapshot.pop();
-
-                let (border_rgba, border_w) = if idx == selected_idx {
-                    (
-                        gdk::RGBA::new(0.431, 0.659, 0.996, (0.95 * pose.alpha).clamp(0.0, 1.0)),
-                        2.2,
-                    )
-                } else if lift > 0.02 {
-                    (
-                        gdk::RGBA::new(
-                            0.75,
-                            0.86,
-                            1.0,
-                            ((0.24 + lift as f32 * 0.42) * pose.alpha).clamp(0.0, 0.90),
-                        ),
-                        1.5,
-                    )
-                } else {
-                    (
-                        gdk::RGBA::new(1.0, 1.0, 1.0, (0.16 * pose.alpha).clamp(0.0, 0.28)),
-                        1.0,
-                    )
-                };
-                snapshot.append_border(&rounded, &[border_w; 4], &[border_rgba; 4]);
+                draw_gpu_rounded_card(
+                    snapshot,
+                    tex.as_ref(),
+                    rect,
+                    pose.corner_r,
+                    border_rgba,
+                    border_w,
+                    pose.alpha,
+                    pose.alpha,
+                );
             }
 
             if has_open_anim {
@@ -1467,7 +1964,6 @@ mod bell_imp {
             }
             snapshot.pop();
 
-            // Store front-to-back for pointer hit-testing
             hit_rects.reverse();
             st.card_rects = hit_rects;
         }
@@ -1516,6 +2012,751 @@ impl BellCarouselCanvas {
     }
 }
 
+mod strip_imp {
+    use super::*;
+
+    pub struct StripCanvas {
+        pub(super) cstate: RefCell<Option<Weak<RefCell<CarouselState>>>>,
+        pub(super) store: RefCell<Option<crate::history::HistoryStore>>,
+        pub(super) hero: RefCell<Option<super::HeroMorphCanvas>>,
+        pub(super) position: Cell<CarouselPosition>,
+        pub(super) animated: Cell<bool>,
+    }
+
+    impl Default for StripCanvas {
+        fn default() -> Self {
+            Self {
+                cstate: RefCell::new(None),
+                store: RefCell::new(None),
+                hero: RefCell::new(None),
+                position: Cell::new(CarouselPosition::Bottom),
+                animated: Cell::new(true),
+            }
+        }
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for StripCanvas {
+        const NAME: &'static str = "VeloShotCarouselStripCanvas";
+        type Type = super::StripCanvas;
+        type ParentType = gtk4::Widget;
+    }
+
+    impl ObjectImpl for StripCanvas {}
+
+    impl WidgetImpl for StripCanvas {
+        fn measure(&self, orientation: gtk4::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
+            match (self.position.get(), orientation) {
+                (CarouselPosition::Top | CarouselPosition::Bottom, gtk4::Orientation::Vertical) => {
+                    (195, 195, -1, -1)
+                }
+                (CarouselPosition::Center, gtk4::Orientation::Vertical) => (310, 310, -1, -1),
+                (
+                    CarouselPosition::Left | CarouselPosition::Right,
+                    gtk4::Orientation::Horizontal,
+                ) => (252, 252, -1, -1),
+                _ => (0, 640, -1, -1),
+            }
+        }
+
+        fn snapshot(&self, snapshot: &gtk4::Snapshot) {
+            let widget = self.obj();
+            let w = widget.width() as f32;
+            let h = widget.height() as f32;
+            if w <= 1.0 || h <= 1.0 {
+                return;
+            }
+
+            let Some(cstate_rc) = self.cstate.borrow().as_ref().and_then(|wk| wk.upgrade()) else {
+                return;
+            };
+            let Ok(mut st) = cstate_rc.try_borrow_mut() else {
+                return;
+            };
+            st.card_rects.clear();
+
+            if st.items.is_empty() {
+                draw_empty_history_hint(snapshot, widget.upcast_ref(), w, h);
+                return;
+            }
+
+            let visual_idx = st.visual_index;
+            let selected_idx = st.selected;
+            let count = st.items.len();
+            let pos = self.position.get();
+            let animated = self.animated.get();
+
+            let visible_indices: Vec<usize> = (0..count)
+                .filter(|&i| (i as f64 - visual_idx).abs() <= 4.5)
+                .collect();
+            if let Some(store) = self.store.borrow().as_ref() {
+                for &idx in &visible_indices {
+                    let item = st.items[idx].clone();
+                    let _ = st.get_or_load_thumb(store, &item);
+                }
+            }
+
+            let mut ordered = visible_indices;
+            ordered.sort_by(|&a, &b| {
+                let da = (a as f64 - visual_idx).abs();
+                let db = (b as f64 - visual_idx).abs();
+                db.total_cmp(&da).then_with(|| b.cmp(&a))
+            });
+
+            snapshot.push_clip(&graphene::Rect::new(0.0, 0.0, w, h));
+            let hero_opt = self.hero.borrow().clone();
+            let mut hit_rects = Vec::with_capacity(ordered.len());
+            for idx in ordered {
+                let lift = if animated {
+                    st.hover_lifts.get(&idx).copied().unwrap_or(0.0)
+                } else {
+                    0.0
+                };
+                let (cx, cy, cw, ch, alpha) =
+                    compute_strip_card_rect(idx, visual_idx, lift, w as f64, h as f64, pos);
+                hit_rects.push((idx, cx, cy, cw, ch));
+
+                let rect = (cx as f32, cy as f32, cw as f32, ch as f32);
+                let rounded = gsk::RoundedRect::from_rect(
+                    graphene::Rect::new(rect.0, rect.1, rect.2, rect.3),
+                    12.0,
+                );
+                snapshot.append_outset_shadow(
+                    &rounded,
+                    &gdk::RGBA::new(0.0, 0.0, 0.0, ((0.30 + lift * 0.14) * alpha) as f32),
+                    1.5,
+                    3.0 + (lift * 3.0) as f32,
+                    0.0,
+                    8.0,
+                );
+
+                let visual_hover = if animated {
+                    lift
+                } else if st.hovered_index == Some(idx) {
+                    0.75
+                } else {
+                    0.0
+                };
+                let (border_rgba, border_w) = draw_card_border_and_glow(
+                    snapshot,
+                    rect,
+                    12.0,
+                    idx == selected_idx,
+                    visual_hover,
+                    alpha as f32,
+                );
+
+                let item_id = &st.items[idx].id;
+                let dim = hero_opt
+                    .as_ref()
+                    .map(|h| h.tile_dim_factor(item_id))
+                    .unwrap_or(0.0);
+                let thumb_alpha = (alpha * (1.0 - dim * 0.74)).clamp(0.10, 1.0) as f32;
+                let tex = st.thumb_cache.get(item_id).cloned();
+                draw_gpu_rounded_card(
+                    snapshot,
+                    tex.as_ref(),
+                    rect,
+                    12.0,
+                    border_rgba,
+                    border_w,
+                    thumb_alpha,
+                    alpha as f32,
+                );
+            }
+            snapshot.pop();
+
+            hit_rects.reverse();
+            st.card_rects = hit_rects;
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct StripCanvas(ObjectSubclass<strip_imp::StripCanvas>)
+        @extends gtk4::Widget,
+        @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
+}
+
+impl StripCanvas {
+    fn new(position: CarouselPosition, animated: bool) -> Self {
+        let obj: Self = glib::Object::new();
+        let imp = obj.imp();
+        imp.position.set(position);
+        imp.animated.set(animated);
+        let vert = position.is_vertical();
+        obj.set_hexpand(!vert);
+        obj.set_vexpand(vert);
+        obj
+    }
+
+    fn bind(
+        &self,
+        cstate: &Rc<RefCell<CarouselState>>,
+        store: &crate::history::HistoryStore,
+        hero: Option<&HeroMorphCanvas>,
+    ) {
+        let imp = self.imp();
+        *imp.cstate.borrow_mut() = Some(Rc::downgrade(cstate));
+        *imp.store.borrow_mut() = Some(store.clone());
+        *imp.hero.borrow_mut() = hero.cloned();
+    }
+
+    fn set_position(&self, position: CarouselPosition) {
+        self.imp().position.set(position);
+        self.queue_resize();
+    }
+}
+
+mod classic_imp {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct ClassicPreviewCanvas {
+        pub(super) tex: RefCell<Option<gdk::Texture>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for ClassicPreviewCanvas {
+        const NAME: &'static str = "VeloShotCarouselClassicPreviewCanvas";
+        type Type = super::ClassicPreviewCanvas;
+        type ParentType = gtk4::Widget;
+    }
+
+    impl ObjectImpl for ClassicPreviewCanvas {}
+
+    impl WidgetImpl for ClassicPreviewCanvas {
+        fn measure(&self, _orientation: gtk4::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
+            (0, 0, -1, -1)
+        }
+
+        fn snapshot(&self, snapshot: &gtk4::Snapshot) {
+            let widget = self.obj();
+            let w = widget.width() as f32;
+            let h = widget.height() as f32;
+            if w <= 1.0 || h <= 1.0 {
+                return;
+            }
+            if let Some(tex) = self.tex.borrow().as_ref() {
+                let (rx, ry, rw, rh) =
+                    compute_contain_rect(w, h, tex.width() as f32, tex.height() as f32);
+                if rw > 0.0 && rh > 0.0 {
+                    snapshot.append_scaled_texture(
+                        tex,
+                        gsk::ScalingFilter::Trilinear,
+                        &graphene::Rect::new(rx, ry, rw, rh),
+                    );
+                }
+            }
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct ClassicPreviewCanvas(ObjectSubclass<classic_imp::ClassicPreviewCanvas>)
+        @extends gtk4::Widget,
+        @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
+}
+
+impl ClassicPreviewCanvas {
+    fn new() -> Self {
+        let obj: Self = glib::Object::new();
+        obj.set_hexpand(true);
+        obj.set_vexpand(true);
+        obj
+    }
+
+    fn set_preview(&self, tex: Option<gdk::Texture>) {
+        *self.imp().tex.borrow_mut() = tex;
+        self.queue_draw();
+    }
+}
+
+mod hero_imp {
+    use super::*;
+
+    #[derive(Clone)]
+    pub(super) struct ActiveHero {
+        pub(super) id: String,
+        pub(super) tex: gdk::Texture,
+        pub(super) from_rect: Option<(f32, f32, f32, f32)>,
+        pub(super) progress: f32,
+        pub(super) waiting_for_layout: bool,
+        pub(super) last_drawn_rect: Option<(f32, f32, f32, f32)>,
+    }
+
+    #[derive(Clone)]
+    pub(super) struct ReturningHero {
+        pub(super) id: String,
+        pub(super) tex: gdk::Texture,
+        pub(super) start_rect: (f32, f32, f32, f32),
+        pub(super) progress: f32,
+        pub(super) last_drawn_rect: Option<(f32, f32, f32, f32)>,
+    }
+
+    pub(super) struct HeroPose {
+        pub(super) rect: (f32, f32, f32, f32),
+        pub(super) corner_r: f32,
+        pub(super) elev: f32,
+        pub(super) alpha: f32,
+    }
+
+    pub struct HeroMorphCanvas {
+        pub(super) active: RefCell<Option<ActiveHero>>,
+        pub(super) returning: RefCell<Vec<ReturningHero>>,
+        pub(super) overlay_ref: glib::WeakRef<gtk4::Overlay>,
+        pub(super) stage_ref: glib::WeakRef<gtk4::Box>,
+        pub(super) strip_ref: glib::WeakRef<super::StripCanvas>,
+        pub(super) cstate_ref: RefCell<Option<Weak<RefCell<CarouselState>>>>,
+        pub(super) position: Cell<CarouselPosition>,
+        pub(super) last_tick_us: Cell<Option<i64>>,
+    }
+
+    impl Default for HeroMorphCanvas {
+        fn default() -> Self {
+            Self {
+                active: RefCell::new(None),
+                returning: RefCell::new(Vec::new()),
+                overlay_ref: glib::WeakRef::new(),
+                stage_ref: glib::WeakRef::new(),
+                strip_ref: glib::WeakRef::new(),
+                cstate_ref: RefCell::new(None),
+                position: Cell::new(CarouselPosition::Bottom),
+                last_tick_us: Cell::new(None),
+            }
+        }
+    }
+
+    impl HeroMorphCanvas {
+        pub(super) fn resolve_stage_target(
+            &self,
+            tex_w: i32,
+            tex_h: i32,
+        ) -> Option<(f32, f32, f32, f32)> {
+            let overlay = self.overlay_ref.upgrade()?;
+            let stage = self.stage_ref.upgrade()?;
+            let bounds = stage.compute_bounds(&overlay)?;
+            if bounds.width() <= 2.0 || bounds.height() <= 2.0 {
+                return None;
+            }
+            Some(compute_hero_target_rect(
+                bounds.x(),
+                bounds.y(),
+                bounds.width(),
+                bounds.height(),
+                16.0,
+                tex_w as f32,
+                tex_h as f32,
+            ))
+        }
+
+        pub(super) fn resolve_tile_rect(
+            &self,
+            item_id: &str,
+            tex_w: i32,
+            tex_h: i32,
+        ) -> Option<(f32, f32, f32, f32)> {
+            let overlay = self.overlay_ref.upgrade()?;
+            let strip = self.strip_ref.upgrade()?;
+            let area_bounds = strip.compute_bounds(&overlay)?;
+            let aw = area_bounds.width() as f64;
+            let ah = area_bounds.height() as f64;
+            if aw <= 2.0 || ah <= 2.0 {
+                return None;
+            }
+            let cstate_rc = self
+                .cstate_ref
+                .borrow()
+                .as_ref()
+                .and_then(|w| w.upgrade())?;
+            let st = cstate_rc.try_borrow().ok()?;
+            let idx = st.items.iter().position(|item| item.id == item_id)?;
+            let lift = st.hover_lifts.get(&idx).copied().unwrap_or(0.0);
+            let (cx, cy, cw, ch, _) =
+                compute_strip_card_rect(idx, st.visual_index, lift, aw, ah, self.position.get());
+            let (tx, ty, tw, th) =
+                compute_thumb_rect_in_card(cx, cy, cw, ch, tex_w as f64, tex_h as f64);
+            Some((area_bounds.x() + tx, area_bounds.y() + ty, tw, th))
+        }
+
+        pub(super) fn compute_active_pose(&self, hero: &ActiveHero) -> Option<HeroPose> {
+            let tex_w = hero.tex.width();
+            let tex_h = hero.tex.height();
+            let to = self.resolve_stage_target(tex_w, tex_h)?;
+            if hero.waiting_for_layout {
+                let start = hero
+                    .from_rect
+                    .or_else(|| self.resolve_tile_rect(&hero.id, tex_w, tex_h))?;
+                return Some(HeroPose {
+                    rect: start,
+                    corner_r: 10.0,
+                    elev: 0.0,
+                    alpha: 1.0,
+                });
+            }
+            let from = hero
+                .from_rect
+                .or_else(|| self.resolve_tile_rect(&hero.id, tex_w, tex_h))
+                .unwrap_or(to);
+            let t = ease_out_quart(hero.progress);
+            let from_cy = from.1 + from.3 * 0.5;
+            let to_cy = to.1 + to.3 * 0.5;
+            let arc_y = if (from_cy - to_cy).abs() < 24.0 {
+                -18.0
+            } else if to_cy < from_cy {
+                -24.0
+            } else {
+                18.0
+            };
+            let rect = lerp_rect(from, to, t, arc_y);
+            Some(HeroPose {
+                rect,
+                corner_r: 10.0 + 4.0 * t,
+                elev: t,
+                alpha: 1.0,
+            })
+        }
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for HeroMorphCanvas {
+        const NAME: &'static str = "VeloShotCarouselHeroMorphCanvas";
+        type Type = super::HeroMorphCanvas;
+        type ParentType = gtk4::Widget;
+    }
+
+    impl ObjectImpl for HeroMorphCanvas {}
+
+    impl WidgetImpl for HeroMorphCanvas {
+        fn measure(&self, _orientation: gtk4::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
+            (0, 0, -1, -1)
+        }
+
+        fn snapshot(&self, snapshot: &gtk4::Snapshot) {
+            let widget = self.obj();
+            let w = widget.width() as f32;
+            let h = widget.height() as f32;
+            if w <= 1.0 || h <= 1.0 {
+                return;
+            }
+
+            fn draw_hero_card(snapshot: &gtk4::Snapshot, tex: &gdk::Texture, pose: &HeroPose) {
+                let (x, y, rw, rh) = pose.rect;
+                if rw <= 1.0 || rh <= 1.0 || pose.alpha <= 0.005 {
+                    return;
+                }
+                let rounded =
+                    gsk::RoundedRect::from_rect(graphene::Rect::new(x, y, rw, rh), pose.corner_r);
+                if pose.elev > 0.02 {
+                    snapshot.append_outset_shadow(
+                        &rounded,
+                        &gdk::RGBA::new(
+                            0.0,
+                            0.0,
+                            0.0,
+                            (0.40 * pose.elev * pose.alpha).clamp(0.0, 0.65),
+                        ),
+                        0.0,
+                        6.0 + 14.0 * pose.elev,
+                        0.0,
+                        12.0 + 26.0 * pose.elev,
+                    );
+                    snapshot.append_outset_shadow(
+                        &rounded,
+                        &gdk::RGBA::new(0.0, 0.0, 0.0, (0.24 * pose.alpha).clamp(0.0, 0.45)),
+                        0.0,
+                        2.0 + 4.0 * pose.elev,
+                        0.0,
+                        5.0 + 7.0 * pose.elev,
+                    );
+                }
+                let border = gdk::RGBA::new(
+                    1.0,
+                    1.0,
+                    1.0,
+                    ((0.14 + 0.06 * pose.elev) * pose.alpha).clamp(0.0, 0.30),
+                );
+                draw_gpu_rounded_card(
+                    snapshot,
+                    Some(tex),
+                    pose.rect,
+                    pose.corner_r,
+                    border,
+                    1.0,
+                    pose.alpha,
+                    pose.alpha,
+                );
+            }
+
+            snapshot.push_clip(&graphene::Rect::new(0.0, 0.0, w, h));
+
+            for ret in self.returning.borrow_mut().iter_mut() {
+                let tex_w = ret.tex.width();
+                let tex_h = ret.tex.height();
+                let t = ease_in_out_cubic(ret.progress);
+                let pose = if let Some(tile) = self.resolve_tile_rect(&ret.id, tex_w, tex_h) {
+                    let start_cy = ret.start_rect.1 + ret.start_rect.3 * 0.5;
+                    let tile_cy = tile.1 + tile.3 * 0.5;
+                    let arc_y = if tile_cy > start_cy { 16.0 } else { -12.0 };
+                    let r = lerp_rect(ret.start_rect, tile, t, arc_y);
+                    let el = (1.0 - t).clamp(0.0, 1.0);
+                    let al =
+                        (1.0 - smoothstep((ret.progress - 0.72) / 0.28) * 0.15).clamp(0.0, 1.0);
+                    HeroPose {
+                        rect: r,
+                        corner_r: 10.0 + 4.0 * el,
+                        elev: el,
+                        alpha: al,
+                    }
+                } else {
+                    let scale = 1.0 - 0.14 * t;
+                    let (sx, sy, sw, sh) = ret.start_rect;
+                    let nw = sw * scale;
+                    let nh = sh * scale;
+                    let r = (sx + (sw - nw) * 0.5, sy + (sh - nh) * 0.5, nw, nh);
+                    let al = (1.0 - smoothstep(ret.progress)).clamp(0.0, 1.0);
+                    HeroPose {
+                        rect: r,
+                        corner_r: 14.0,
+                        elev: (1.0 - t).clamp(0.0, 1.0),
+                        alpha: al,
+                    }
+                };
+                ret.last_drawn_rect = Some(pose.rect);
+                draw_hero_card(snapshot, &ret.tex, &pose);
+            }
+
+            let pose = {
+                let active_borrow = self.active.borrow();
+                active_borrow
+                    .as_ref()
+                    .and_then(|hero| self.compute_active_pose(hero))
+            };
+            if let Some(ref p) = pose
+                && let Some(hero) = self.active.borrow_mut().as_mut()
+            {
+                hero.last_drawn_rect = Some(p.rect);
+                draw_hero_card(snapshot, &hero.tex, p);
+            }
+
+            snapshot.pop();
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct HeroMorphCanvas(ObjectSubclass<hero_imp::HeroMorphCanvas>)
+        @extends gtk4::Widget,
+        @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
+}
+
+impl HeroMorphCanvas {
+    fn new() -> Self {
+        let obj: Self = glib::Object::new();
+        obj.set_hexpand(true);
+        obj.set_vexpand(true);
+        obj
+    }
+
+    fn bind_layout(
+        &self,
+        overlay: &gtk4::Overlay,
+        stage: &gtk4::Box,
+        strip: &StripCanvas,
+        cstate: &Rc<RefCell<CarouselState>>,
+        position: CarouselPosition,
+    ) {
+        let imp = self.imp();
+        imp.overlay_ref.set(Some(overlay));
+        imp.stage_ref.set(Some(stage));
+        imp.strip_ref.set(Some(strip));
+        *imp.cstate_ref.borrow_mut() = Some(Rc::downgrade(cstate));
+        imp.position.set(position);
+    }
+
+    fn set_position(&self, position: CarouselPosition) {
+        self.imp().position.set(position);
+    }
+
+    fn current_hero_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        let imp = self.imp();
+        let active = imp.active.borrow();
+        let hero = active.as_ref()?;
+        hero.last_drawn_rect
+            .or_else(|| imp.compute_active_pose(hero).map(|p| p.rect))
+    }
+
+    fn tile_dim_factor(&self, item_id: &str) -> f64 {
+        let imp = self.imp();
+        if let Some(hero) = imp.active.borrow().as_ref()
+            && hero.id == item_id
+        {
+            if hero.waiting_for_layout {
+                return 0.0;
+            }
+            return (ease_out_quart(hero.progress) as f64).clamp(0.0, 1.0);
+        }
+        let mut returning_dim = 0.0_f64;
+        for ret in imp.returning.borrow().iter() {
+            if ret.id == item_id {
+                let d = (1.0 - smoothstep((ret.progress - 0.15) / 0.85)) as f64;
+                returning_dim = returning_dim.max(d.clamp(0.0, 1.0));
+            }
+        }
+        returning_dim
+    }
+
+    fn tick(&self, now_us: i64) -> bool {
+        let imp = self.imp();
+        let dt = match imp.last_tick_us.get() {
+            Some(prev) => ((now_us - prev) as f32 / 1_000_000.0).clamp(0.001, 0.05),
+            None => 1.0 / 60.0,
+        };
+
+        let mut animating = false;
+        {
+            let mut returning = imp.returning.borrow_mut();
+            for ret in returning.iter_mut() {
+                ret.progress = (ret.progress + dt / 0.30).min(1.0);
+            }
+            returning.retain(|ret| ret.progress < 1.0);
+            if !returning.is_empty() {
+                animating = true;
+            }
+        }
+
+        let maybe_waiting_tex = {
+            let active = imp.active.borrow();
+            active.as_ref().and_then(|h| {
+                if h.waiting_for_layout {
+                    Some((h.id.clone(), h.tex.width(), h.tex.height()))
+                } else {
+                    None
+                }
+            })
+        };
+        let layout_ready = if let Some((ref id, tw, th)) = maybe_waiting_tex {
+            imp.resolve_stage_target(tw, th).is_some()
+                && imp.resolve_tile_rect(id, tw, th).is_some()
+        } else {
+            false
+        };
+
+        {
+            let mut active = imp.active.borrow_mut();
+            if let Some(hero) = active.as_mut() {
+                if hero.waiting_for_layout {
+                    if layout_ready {
+                        hero.waiting_for_layout = false;
+                        hero.progress = 0.0;
+                    }
+                    animating = true;
+                } else if hero.progress < 1.0 {
+                    hero.progress = (hero.progress + dt / 0.36).min(1.0);
+                    animating = true;
+                }
+            }
+        }
+
+        if animating {
+            imp.last_tick_us.set(Some(now_us));
+            self.queue_draw();
+        } else {
+            imp.last_tick_us.set(None);
+        }
+        animating
+    }
+
+    fn set_preview(&self, id: &str, tex: Option<gdk::Texture>) {
+        let imp = self.imp();
+        if imp.active.borrow().as_ref().is_some_and(|a| a.id == id) {
+            return;
+        }
+
+        let revived_from = {
+            let mut returning = imp.returning.borrow_mut();
+            if let Some(pos) = returning.iter().position(|r| r.id == id) {
+                let entry = returning.remove(pos);
+                entry.last_drawn_rect.or(Some(entry.start_rect))
+            } else {
+                None
+            }
+        };
+
+        let prev_pose = {
+            let active = imp.active.borrow();
+            active.as_ref().and_then(|prev| {
+                let start = prev
+                    .last_drawn_rect
+                    .or_else(|| imp.compute_active_pose(prev).map(|p| p.rect));
+                start.map(|sr| (prev.id.clone(), prev.tex.clone(), sr))
+            })
+        };
+
+        if let Some((prev_id, prev_tex, start_rect)) = prev_pose {
+            let mut returning = imp.returning.borrow_mut();
+            if returning.len() >= 3 {
+                returning.remove(0);
+            }
+            returning.push(hero_imp::ReturningHero {
+                id: prev_id,
+                tex: prev_tex,
+                start_rect,
+                progress: 0.0,
+                last_drawn_rect: Some(start_rect),
+            });
+        }
+
+        if let Some(new_tex) = tex {
+            let tw = new_tex.width();
+            let th = new_tex.height();
+            let waiting_for_layout = imp.resolve_stage_target(tw, th).is_none()
+                || (revived_from.is_none() && imp.resolve_tile_rect(id, tw, th).is_none());
+            *imp.active.borrow_mut() = Some(hero_imp::ActiveHero {
+                id: id.to_string(),
+                tex: new_tex,
+                from_rect: revived_from,
+                progress: 0.0,
+                waiting_for_layout,
+                last_drawn_rect: revived_from,
+            });
+        } else {
+            *imp.active.borrow_mut() = None;
+        }
+        imp.last_tick_us.set(None);
+        self.queue_draw();
+    }
+
+    fn clear(&self) {
+        let imp = self.imp();
+        let prev_pose = {
+            let active = imp.active.borrow();
+            active.as_ref().and_then(|prev| {
+                let start = prev
+                    .last_drawn_rect
+                    .or_else(|| imp.compute_active_pose(prev).map(|p| p.rect));
+                start.map(|sr| (prev.id.clone(), prev.tex.clone(), sr))
+            })
+        };
+        if let Some((prev_id, prev_tex, start_rect)) = prev_pose {
+            let mut returning = imp.returning.borrow_mut();
+            if returning.len() >= 3 {
+                returning.remove(0);
+            }
+            returning.push(hero_imp::ReturningHero {
+                id: prev_id,
+                tex: prev_tex,
+                start_rect,
+                progress: 0.0,
+                last_drawn_rect: Some(start_rect),
+            });
+        }
+        *imp.active.borrow_mut() = None;
+        imp.last_tick_us.set(None);
+        self.queue_draw();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1528,6 +2769,10 @@ mod tests {
         assert_eq!(ease_out_quart(1.5), 1.0);
         let q_mid = ease_out_quart(0.5);
         assert!(q_mid > 0.9 && q_mid < 1.0);
+
+        // Generous HiDPI center peak (> 1400 px wide on 2560x1200 stage)
+        let hidpi = compute_bell_card_pose(0.0, 0.0, 2560.0, 1200.0, 1920.0, 1080.0, false);
+        assert!(hidpi.w > 1400.0 && hidpi.h > 780.0);
 
         // Horizontal Gaussian bell curve: giant center peak tapering monotonically outward
         let p0 = compute_bell_card_pose(0.0, 0.0, 1800.0, 720.0, 1600.0, 900.0, false);
@@ -1551,7 +2796,7 @@ mod tests {
         assert!((c0 - 900.0).abs() < 1e-2);
         assert!(((900.0 - cm1) - (cp1 - 900.0)).abs() < 1e-2);
 
-        // Bell-curve vertical arch: center peak center sits higher (smaller y) than outer tails
+        // Bell-curve vertical arch: center peak sits higher (smaller y) than outer tails
         let cy0 = p0.y + p0.h * 0.5;
         let cy1 = p1.y + p1.h * 0.5;
         let cy2 = p2.y + p2.h * 0.5;
@@ -1588,6 +2833,50 @@ mod tests {
     }
 
     #[test]
+    fn hero_morph_easing_and_strip_geometry() {
+        assert_eq!(ease_in_out_cubic(-0.2), 0.0);
+        assert_eq!(ease_in_out_cubic(0.0), 0.0);
+        assert!((ease_in_out_cubic(0.5) - 0.5).abs() < 1e-6);
+        assert_eq!(ease_in_out_cubic(1.0), 1.0);
+        assert_eq!(ease_in_out_cubic(1.2), 1.0);
+
+        assert_eq!(smoothstep(-0.5), 0.0);
+        assert_eq!(smoothstep(0.0), 0.0);
+        assert_eq!(smoothstep(0.5), 0.5);
+        assert_eq!(smoothstep(1.0), 1.0);
+        assert_eq!(smoothstep(1.5), 1.0);
+
+        let from = (100.0, 500.0, 200.0, 120.0);
+        let to = (200.0, 100.0, 800.0, 480.0);
+        assert_eq!(lerp_rect(from, to, 0.0, -24.0), from);
+        assert_eq!(lerp_rect(from, to, 1.0, -24.0), to);
+        assert_eq!(
+            lerp_rect(from, to, 0.5, -24.0),
+            (150.0, 276.0, 500.0, 300.0)
+        );
+
+        let (cx, cy, cw, ch, alpha) =
+            compute_strip_card_rect(1, 1.0, 0.0, 1000.0, 195.0, CarouselPosition::Bottom);
+        assert_eq!((cw, ch, alpha), (210.0, 156.0, 1.0));
+        assert!((cx - (500.0 - 105.0)).abs() < 1e-6);
+        assert!((cy - (97.5 - 78.0)).abs() < 1e-6);
+
+        let (ncx, _, ncw, _, nalpha) =
+            compute_strip_card_rect(2, 1.0, 0.0, 1000.0, 195.0, CarouselPosition::Bottom);
+        assert!(ncw < cw && nalpha < alpha && ncx > cx);
+
+        let (tx, ty, tw, th) = compute_thumb_rect_in_card(cx, cy, cw, ch, 1600.0, 800.0);
+        assert!((tw - 210.0).abs() < 0.01);
+        assert!((th - 105.0).abs() < 0.01);
+        assert!((tx - cx as f32).abs() < 0.01);
+        assert!((ty - (cy as f32 + 25.5)).abs() < 0.01);
+
+        let (hx, hy, hw, hh) =
+            compute_hero_target_rect(100.0, 50.0, 832.0, 632.0, 16.0, 1600.0, 800.0);
+        assert_eq!((hx, hy, hw, hh), (116.0, 166.0, 800.0, 400.0));
+    }
+
+    #[test]
     fn five_percent_outer_margins() {
         assert_eq!(outer_margins_from_size(1920, 1080), (96, 54));
         assert_eq!(outer_margins_from_size(2560, 1440), (128, 72));
@@ -1600,21 +2889,16 @@ mod tests {
         let dock_h = 240.0;
         let spacing = 14.0;
 
-        // Top -> Bottom from rest
         let (dd_tb, dp_tb) =
             compute_flip_deltas(0.0, 254.0, 0.0, 0.0, container_h, dock_h, spacing, true);
         assert_eq!(dd_tb, -660.0);
         assert_eq!(dp_tb, 254.0);
 
-        // Bottom -> Top from rest
         let (dd_bt, dp_bt) =
             compute_flip_deltas(660.0, 0.0, 0.0, 0.0, container_h, dock_h, spacing, false);
         assert_eq!(dd_bt, 660.0);
         assert_eq!(dp_bt, -254.0);
 
-        // Mid-flight reversal while dock has animated halfway down from Top -> Bottom
-        // Visual dock y was 660 + (-330) = 330; reversing back to Top (new_dock_y = 0) -> delta +330.
-        // Visual preview y was 0 + 127 = 127; reversing back to Top (new_preview_y = 254) -> delta -127.
         let (dd_mid, dp_mid) = compute_flip_deltas(
             660.0,
             0.0,
@@ -1635,7 +2919,6 @@ mod tests {
         assert!(!step_hover_lifts(&mut lifts, None, 1.0 / 60.0));
         assert!(lifts.is_empty());
 
-        // Hovering card 2 ramps lift smoothly toward 1.0
         assert!(step_hover_lifts(&mut lifts, Some(2), 1.0 / 60.0));
         let first = lifts[&2];
         assert!(first > 0.0 && first < 1.0);
@@ -1645,7 +2928,6 @@ mod tests {
         }
         assert!((lifts[&2] - 1.0).abs() <= 0.005);
 
-        // Moving pointer away settles back to 0 and prunes the map entry
         assert!(step_hover_lifts(&mut lifts, None, 1.0 / 60.0));
         for _ in 0..100 {
             step_hover_lifts(&mut lifts, None, 1.0 / 60.0);
