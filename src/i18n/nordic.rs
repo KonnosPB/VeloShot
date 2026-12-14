@@ -637,12 +637,12 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
             "Käännä kuva vaakasuunnassa",
         ),
         "Zoom out" => pick(lang, "Zooma ut", "Zoom ud", "Zoom ut", "Loitonna"),
-        "Reset zoom to 100%" => pick(
+        "Toggle between 100% and smart-fit zoom" => pick(
             lang,
-            "Återställ zoom till 100 %",
-            "Nulstil zoom til 100 %",
-            "Tilbakestill zoom til 100 %",
-            "Palauta zoomaus 100 %:iin",
+            "Växla mellan 100 % och anpassad zoom",
+            "Skift mellem 100 % og tilpasset zoom",
+            "Bytt mellom 100 % og tilpasset zoom",
+            "Vaihda 100 %:n ja sovitetun zoomauksen välillä",
         ),
         "Zoom in" => pick(lang, "Zooma in", "Zoom ind", "Zoom inn", "Lähennä"),
         "Enter text…" => pick(

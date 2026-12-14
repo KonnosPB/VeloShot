@@ -776,13 +776,13 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
             "Uitzoomen",
             "Riduci zoom",
         ),
-        "Reset zoom to 100%" => pick(
+        "Toggle between 100% and smart-fit zoom" => pick(
             lang,
-            "Επαναφορά ζουμ στο 100%",
-            "Réinitialiser le zoom à 100 %",
-            "Restablecer zoom al 100%",
-            "Zoom herstellen naar 100%",
-            "Ripristina zoom al 100%",
+            "Εναλλαγή μεταξύ 100% και προσαρμοσμένου ζουμ",
+            "Basculer entre 100 % et le zoom adapté",
+            "Alternar entre 100% y zoom ajustado",
+            "Wisselen tussen 100% en passend zoomniveau",
+            "Alterna tra 100% e zoom adattato",
         ),
         "Zoom in" => pick(
             lang,

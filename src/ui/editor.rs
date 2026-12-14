@@ -946,7 +946,10 @@ pub fn open_editor(state: AppState, image: RgbaImage, history_item: Option<Histo
         .build();
     let zoom_reset_btn = gtk4::Button::builder()
         .label(format!("{}%", (initial_layout.zoom * 100.0).round() as u32))
-        .tooltip_text(tr("Zoom auf 100% zurücksetzen", "Reset zoom to 100%"))
+        .tooltip_text(tr(
+            "Zwischen 100 % und Start-Zoom wechseln",
+            "Toggle between 100% and smart-fit zoom",
+        ))
         .build();
     let zoom_in_btn = gtk4::Button::builder()
         .child(&icons::icon_image("jas-zoom-in", 18))
