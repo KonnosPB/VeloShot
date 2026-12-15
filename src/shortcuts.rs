@@ -547,6 +547,32 @@ fn format_bound_shortcuts_summary(
     }
 }
 
+async fn rebind_portal_session<'a>(
+    portal: &GlobalShortcuts<'a>,
+    startup_rebind: &[NewShortcut],
+) -> Option<Session<'a, GlobalShortcuts<'a>>> {
+    for attempt in 0..3 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+        let Ok(new_sess) = portal.create_session().await else {
+            continue;
+        };
+        if !startup_rebind.is_empty() {
+            if let Ok(req) = portal.bind_shortcuts(&new_sess, startup_rebind, None).await
+                && let Ok(bound) = req.response()
+            {
+                update_cached_portal_triggers(bound.shortcuts());
+                return Some(new_sess);
+            }
+            let _ = new_sess.close().await;
+            continue;
+        }
+        return Some(new_sess);
+    }
+    None
+}
+
 /// Starts the background XDG `GlobalShortcuts` listener (or host GNOME migration) and app registration.
 pub fn spawn_portal_shortcuts() -> async_channel::Receiver<PortalShortcutEvent> {
     let (event_tx, event_rx) = async_channel::unbounded();
@@ -561,7 +587,10 @@ pub fn spawn_portal_shortcuts() -> async_channel::Receiver<PortalShortcutEvent> 
     let _ = PORTAL_CMD_TX.set(cmd_tx);
 
     crate::capture::tokio_runtime().spawn(async move {
-        const STARTUP_RETRY_DELAYS_MS: [u64; 5] = [500, 1000, 2000, 4000, 6000];
+        // Cover GNOME 50 cold-boot stalls where xdg-desktop-portal-gnome / UDisks2 can take 25–30s.
+        const STARTUP_RETRY_DELAYS_MS: [u64; 10] = [
+            1000, 2000, 3000, 5000, 5000, 8000, 8000, 10000, 10000, 10000,
+        ];
 
         let cfg = crate::config::AppConfig::load();
         let mut startup_rebind = match gnome_saved_portal_shortcut_ids() {
@@ -669,8 +698,16 @@ pub fn spawn_portal_shortcuts() -> async_channel::Receiver<PortalShortcutEvent> 
         };
 
         let mut activated = std::pin::pin!(activated_stream);
-        let mut settle_rebind_deadline =
-            did_startup_bind.then(|| tokio::time::Instant::now() + Duration::from_secs(10));
+        let mut pending_settle_delays: std::collections::VecDeque<Duration> = if did_startup_bind {
+            [Duration::from_secs(12), Duration::from_secs(25)]
+                .into_iter()
+                .collect()
+        } else {
+            std::collections::VecDeque::new()
+        };
+        let mut settle_rebind_deadline = pending_settle_delays
+            .pop_front()
+            .map(|d| tokio::time::Instant::now() + d);
 
         loop {
             let Some(active_sess) = session.take() else {
@@ -681,6 +718,7 @@ pub fn spawn_portal_shortcuts() -> async_channel::Receiver<PortalShortcutEvent> 
                         identifier,
                         reply,
                     }) => {
+                        pending_settle_delays.clear();
                         settle_rebind_deadline = None;
                         let (new_sess, out) = execute_interactive_bind(
                             &portal,
@@ -755,34 +793,16 @@ pub fn spawn_portal_shortcuts() -> async_channel::Receiver<PortalShortcutEvent> 
             match action {
                 PortalLoopAction::Exit => break,
                 PortalLoopAction::SettleRebind => {
-                    settle_rebind_deadline = None;
-                    if !startup_rebind.is_empty()
-                        && let Ok(new_sess) = portal.create_session().await
-                    {
-                        if let Ok(req) = portal
-                            .bind_shortcuts(&new_sess, &startup_rebind, None)
-                            .await
-                            && let Ok(bound) = req.response()
-                        {
-                            update_cached_portal_triggers(bound.shortcuts());
-                        }
-                        session = Some(new_sess);
-                    }
+                    settle_rebind_deadline = pending_settle_delays
+                        .pop_front()
+                        .map(|d| tokio::time::Instant::now() + d);
+                    session = rebind_portal_session(&portal, &startup_rebind).await;
                 }
                 PortalLoopAction::ReconnectAfterClose => {
+                    pending_settle_delays.clear();
                     settle_rebind_deadline = None;
                     tokio::time::sleep(Duration::from_secs(2)).await;
-                    if let Ok(new_sess) = portal.create_session().await {
-                        if !startup_rebind.is_empty()
-                            && let Ok(req) = portal
-                                .bind_shortcuts(&new_sess, &startup_rebind, None)
-                                .await
-                            && let Ok(bound) = req.response()
-                        {
-                            update_cached_portal_triggers(bound.shortcuts());
-                        }
-                        session = Some(new_sess);
-                    }
+                    session = rebind_portal_session(&portal, &startup_rebind).await;
                 }
                 PortalLoopAction::InteractiveBind {
                     capture_binding,
@@ -790,6 +810,7 @@ pub fn spawn_portal_shortcuts() -> async_channel::Receiver<PortalShortcutEvent> 
                     identifier,
                     reply,
                 } => {
+                    pending_settle_delays.clear();
                     settle_rebind_deadline = None;
                     let (new_sess, out) = execute_interactive_bind(
                         &portal,
@@ -1002,6 +1023,27 @@ fn command_needs_exe_update(existing_cmd: &str, expected_exe: &str, subcommand: 
     cleaned != format!("{expected_exe} {subcommand}")
 }
 
+fn should_auto_update_gnome_shortcut_command(
+    existing_cmd: &str,
+    expected_exe: &str,
+    subcommand: &str,
+) -> bool {
+    // Never let a local Cargo dev/test binary hijack installed GNOME keybindings.
+    if expected_exe.contains("/target/debug/") || expected_exe.contains("/target/release/") {
+        return false;
+    }
+    let cleaned = existing_cmd
+        .trim()
+        .trim_matches('\'')
+        .trim_matches('"')
+        .trim();
+    // Never overwrite a Snap keybinding command from an outside host run.
+    if cleaned.starts_with("/snap/bin/veloshot") || cleaned.starts_with("/snap/veloshot/") {
+        return false;
+    }
+    command_needs_exe_update(existing_cmd, expected_exe, subcommand)
+}
+
 fn read_gsettings_string(schema: &str, key: &str) -> Option<String> {
     let out = Command::new("gsettings")
         .args(["get", schema, key])
@@ -1040,7 +1082,7 @@ fn ensure_gnome_shortcut_commands_current() {
         }
         let rel_schema = format!("{GNOME_SCHEMA}.custom-keybinding:{path}");
         let existing = read_gsettings_string(&rel_schema, "command").unwrap_or_default();
-        if command_needs_exe_update(&existing, &exe, subcmd) {
+        if should_auto_update_gnome_shortcut_command(&existing, &exe, subcmd) {
             let expected = format!("{exe} {subcmd}");
             let _ = run_gsettings(&["set", &rel_schema, "command", &expected]);
         }
@@ -1783,6 +1825,28 @@ mod tests {
             "/usr/bin/veloshot history",
             "/usr/bin/veloshot",
             "history"
+        ));
+
+        // Dev Cargo builds and Snap commands must never be hijacked automatically
+        assert!(!should_auto_update_gnome_shortcut_command(
+            "/snap/bin/veloshot capture",
+            "/usr/local/bin/veloshot",
+            "capture"
+        ));
+        assert!(!should_auto_update_gnome_shortcut_command(
+            "/usr/local/bin/veloshot capture",
+            "/tmp/repo/target/release/veloshot",
+            "capture"
+        ));
+        assert!(!should_auto_update_gnome_shortcut_command(
+            "/usr/local/bin/veloshot capture",
+            "/tmp/repo/target/debug/veloshot",
+            "capture"
+        ));
+        assert!(should_auto_update_gnome_shortcut_command(
+            "/tmp/old/veloshot capture",
+            "/usr/local/bin/veloshot",
+            "capture"
         ));
     }
 }
