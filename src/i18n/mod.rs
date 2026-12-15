@@ -431,10 +431,11 @@ mod tests {
         "Edit",
         "Delete",
         "Carousel Style",
-        "Choose between Bell Curve, Hero Fly-Out, or minimal Classic view",
+        "Choose between Bell Curve, Hero Fly-Out, Classic, or Compact Floating Panel",
         "Bell Curve (Gaussian)",
         "Hero Fly-Out",
         "Classic (No Animation)",
+        "Compact (Floating Panel)",
     ];
 
     #[test]

@@ -146,13 +146,15 @@ pub enum CarouselStyle {
     BellCurve,
     HeroMorph,
     Classic,
+    CompactPanel,
 }
 
 impl CarouselStyle {
-    pub const ALL: [CarouselStyle; 3] = [
+    pub const ALL: [CarouselStyle; 4] = [
         CarouselStyle::BellCurve,
         CarouselStyle::HeroMorph,
         CarouselStyle::Classic,
+        CarouselStyle::CompactPanel,
     ];
 
     pub fn label(self) -> &'static str {
@@ -160,6 +162,9 @@ impl CarouselStyle {
             CarouselStyle::BellCurve => tr("Gauß-Glocke", "Bell Curve (Gaussian)"),
             CarouselStyle::HeroMorph => tr("Herausfliegen", "Hero Fly-Out"),
             CarouselStyle::Classic => tr("Klassisch (Ohne Animation)", "Classic (No Animation)"),
+            CarouselStyle::CompactPanel => {
+                tr("Kompakt (Schwebendes Fenster)", "Compact (Floating Panel)")
+            }
         }
     }
 
@@ -595,6 +600,15 @@ mod tests {
         }
         assert!(EditorIconSize::Small.tool_px() < EditorIconSize::Medium.tool_px());
         assert!(EditorIconSize::Medium.tool_px() < EditorIconSize::Large.tool_px());
+
+        let compact_cfg = AppConfig {
+            carousel_style: CarouselStyle::CompactPanel,
+            ..AppConfig::default()
+        };
+        let toml_str = toml::to_string(&compact_cfg).expect("serialize compact config");
+        assert!(toml_str.contains("compact_panel"));
+        let decoded: AppConfig = toml::from_str(&toml_str).expect("deserialize compact config");
+        assert_eq!(decoded.carousel_style, CarouselStyle::CompactPanel);
     }
 
     #[test]

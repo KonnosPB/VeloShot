@@ -2182,14 +2182,14 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
             "Stil carusel",
             "Стиль каруселі",
         ),
-        "Choose between Bell Curve, Hero Fly-Out, or minimal Classic view" => pick(
+        "Choose between Bell Curve, Hero Fly-Out, Classic, or Compact Floating Panel" => pick(
             lang,
-            "Escolha entre Curva de Gauss, Voo central ou vista Clássica sem animação",
-            "Wybierz między Krzywą Gaussa, Wylotem do centrum lub widokiem Klasycznym bez animacji",
-            "Vyberte Gaussovu křivku, Vylétnutí na střed nebo Klasický režim bez animací",
-            "Válasszon a Gauss-görbe, Középre repülés vagy az animáció nélküli Klasszikus nézet között",
-            "Alegeți între Curba lui Gauss, Zbor în centru sau modul Clasic fără animație",
-            "Виберіть Криву Гауса, Виліт у центр або Класичний режим без анімації",
+            "Escolha entre Curva de Gauss, Voo central, vista Clássica ou Painel flutuante compacto",
+            "Wybierz między Krzywą Gaussa, Wylotem do centrum, widokiem Klasycznym lub Kompaktem",
+            "Vyberte Gaussovu křivku, Vylétnutí, Klasický režim nebo Kompaktní plovoucí okno",
+            "Válasszon a Gauss-görbe, Középre repülés, Klasszikus nézet vagy Kompakt lebegő ablak között",
+            "Alegeți între Curba lui Gauss, Zbor în centru, modul Clasic sau Fereastră plutitoare compactă",
+            "Виберіть Криву Гауса, Виліт у центр, Класичний режим або Компактне плаваюче вікно",
         ),
         "Bell Curve (Gaussian)" => pick(
             lang,
@@ -2217,6 +2217,15 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
             "Klasszikus (Animáció nélkül)",
             "Clasic (Fără animație)",
             "Класичний (Без анімації)",
+        ),
+        "Compact (Floating Panel)" => pick(
+            lang,
+            "Compacto (Janela flutuante)",
+            "Kompaktowy (Pływające okno)",
+            "Kompaktní (Plovoucí okno)",
+            "Kompakt (Lebegő ablak)",
+            "Compact (Fereastră plutitoare)",
+            "Компактний (Плаваючий режим)",
         ),
 
         _ => None,
