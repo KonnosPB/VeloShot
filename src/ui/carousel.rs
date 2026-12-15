@@ -1819,12 +1819,17 @@ fn open_compact_panel(state: AppState) {
         }
     });
 
+    type CompactThumbSlot = (gtk4::Picture, Rc<RefCell<Option<gdk::Texture>>>);
+    let mut missing_thumb_jobs: Vec<HistoryItem> = Vec::new();
+    let mut missing_thumb_targets: HashMap<String, CompactThumbSlot> = HashMap::new();
+
     for item in items.borrow().iter() {
-        let thumb_tex = state
-            .store
-            .ensure_thumbnail(item)
-            .ok()
-            .and_then(|p| gdk::Texture::from_filename(&p).ok());
+        let thumb_path = state.store.thumbnail_path(item);
+        let thumb_tex = thumb_path
+            .is_file()
+            .then(|| gdk::Texture::from_filename(&thumb_path).ok())
+            .flatten();
+        let drag_tex: Rc<RefCell<Option<gdk::Texture>>> = Rc::new(RefCell::new(thumb_tex.clone()));
 
         let picture = gtk4::Picture::builder()
             .content_fit(gtk4::ContentFit::Contain)
@@ -1834,6 +1839,9 @@ fn open_compact_panel(state: AppState) {
             .build();
         if let Some(ref tex) = thumb_tex {
             picture.set_paintable(Some(tex));
+        } else {
+            missing_thumb_jobs.push(item.clone());
+            missing_thumb_targets.insert(item.id.clone(), (picture.clone(), Rc::clone(&drag_tex)));
         }
 
         let thumb_frame = gtk4::Box::builder()
@@ -1894,9 +1902,9 @@ fn open_compact_panel(state: AppState) {
         let drag_source = gtk4::DragSource::new();
         drag_source.set_actions(gdk::DragAction::COPY);
         let img_path = state.store.image_path(item);
-        let drag_tex = thumb_tex.clone();
+        let drag_tex_prepare = Rc::clone(&drag_tex);
         drag_source.connect_prepare(move |src, _, _| {
-            if let Some(ref tex) = drag_tex {
+            if let Some(ref tex) = *drag_tex_prepare.borrow() {
                 src.set_icon(Some(tex), 0, 0);
             }
             let file = gtk4::gio::File::for_path(&img_path);
@@ -1919,6 +1927,39 @@ fn open_compact_panel(state: AppState) {
         card_box.add_controller(click);
 
         flowbox.append(&child);
+    }
+
+    if !missing_thumb_jobs.is_empty() {
+        let (thumb_tx, thumb_rx) = async_channel::unbounded::<(String, std::path::PathBuf)>();
+        let thumb_tx_close = thumb_tx.clone();
+        window.connect_destroy(move |_| {
+            thumb_tx_close.close();
+        });
+
+        let store_bg = state.store.clone();
+        crate::capture::tokio_runtime().spawn_blocking(move || {
+            for item in missing_thumb_jobs {
+                if thumb_tx.is_closed() {
+                    break;
+                }
+                if let Ok(path) = store_bg.ensure_thumbnail(&item)
+                    && thumb_tx.send_blocking((item.id, path)).is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        glib::spawn_future_local(async move {
+            while let Ok((id, path)) = thumb_rx.recv().await {
+                if let Some((picture, drag_tex)) = missing_thumb_targets.remove(&id)
+                    && let Ok(tex) = gdk::Texture::from_filename(&path)
+                {
+                    picture.set_paintable(Some(&tex));
+                    *drag_tex.borrow_mut() = Some(tex);
+                }
+            }
+        });
     }
 
     {
