@@ -467,6 +467,82 @@ pub fn install_css() {
             color: #ffffff;
             transform: scale(1.04);
         }
+        window.compact-history-window {
+            background-color: #171920;
+            color: #f3f4f6;
+        }
+        .compact-page-badge {
+            border-radius: 999px;
+            padding: 2px 10px;
+            background-color: rgba(255, 255, 255, 0.08);
+            border: 1px solid rgba(255, 255, 255, 0.14);
+        }
+        .compact-page-current {
+            color: #6ea8fe;
+            font-weight: 800;
+            font-size: 13px;
+            font-variant-numeric: tabular-nums;
+        }
+        .compact-page-sep {
+            color: rgba(243, 244, 246, 0.45);
+            font-size: 12px;
+        }
+        .compact-page-total {
+            color: rgba(243, 244, 246, 0.85);
+            font-weight: 600;
+            font-size: 12px;
+            font-variant-numeric: tabular-nums;
+        }
+        flowbox.compact-flowbox > flowboxchild.compact-history-card {
+            padding: 0;
+            border-radius: 12px;
+            background-color: #1f222c;
+            border: 1.5px solid rgba(255, 255, 255, 0.09);
+            transition: background-color 140ms ease, border-color 140ms ease, box-shadow 160ms ease, transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+        }
+        flowbox.compact-flowbox > flowboxchild.compact-history-card:hover {
+            background-color: #252936;
+            border-color: rgba(110, 168, 254, 0.42);
+            transform: translateY(-2px);
+        }
+        flowbox.compact-flowbox > flowboxchild.compact-history-card:selected {
+            background-color: rgba(53, 132, 228, 0.16);
+            border-color: #6ea8fe;
+            box-shadow: 0 0 0 2px rgba(110, 168, 254, 0.24), 0 6px 18px rgba(0, 0, 0, 0.36);
+        }
+        .compact-thumb-frame {
+            background-color: #111319;
+            border-radius: 8px;
+            border: 1px solid rgba(255, 255, 255, 0.07);
+        }
+        .compact-card-time {
+            font-size: 11px;
+            font-weight: 600;
+            color: rgba(243, 244, 246, 0.88);
+            font-variant-numeric: tabular-nums;
+        }
+        .compact-card-dims {
+            font-size: 10px;
+            color: rgba(243, 244, 246, 0.56);
+            font-variant-numeric: tabular-nums;
+        }
+        .compact-action-bar {
+            background-color: #1c1e26;
+            border-top: 1px solid rgba(255, 255, 255, 0.10);
+            padding: 8px 12px 10px 12px;
+        }
+        .compact-meta-label {
+            font-size: 12px;
+            font-weight: 500;
+            color: rgba(243, 244, 246, 0.72);
+            font-variant-numeric: tabular-nums;
+        }
+        button.carousel-action-btn.compact-action-btn {
+            min-width: 44px;
+            min-height: 38px;
+            padding: 5px 9px;
+            border-radius: 11px;
+        }
         "#,
     );
     for (idx, (_, color)) in crate::annotations::Color::PALETTE.iter().enumerate() {

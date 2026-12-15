@@ -1,4 +1,4 @@
-//! 60+ FPS interactive screenshot history carousel supporting Bell Curve, Hero Fly-Out, and Classic modes.
+//! 60+ FPS interactive screenshot history carousel supporting Bell Curve, Hero Fly-Out, Classic, and Compact Floating Panel modes.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -141,6 +141,10 @@ pub fn open_carousel(state: AppState) {
         let cfg = state.config.borrow();
         (cfg.carousel_position, cfg.carousel_style)
     };
+    if style == CarouselStyle::CompactPanel {
+        open_compact_panel(state);
+        return;
+    }
     let animated = style != CarouselStyle::Classic;
     let is_vert = position.is_vertical();
     let items = state.store.list();
@@ -274,6 +278,9 @@ pub fn open_carousel(state: AppState) {
                 preview,
                 strip,
             }
+        }
+        CarouselStyle::CompactPanel => {
+            unreachable!("CompactPanel is handled by open_compact_panel")
         }
     };
 
@@ -1366,6 +1373,657 @@ pub fn open_carousel(state: AppState) {
         });
     }
     interactive_widget.grab_focus();
+}
+
+const COMPACT_PANEL_WIDGET_NAME: &str = "veloshot-compact-history";
+
+fn compute_compact_panel_size(mon_w: i32, mon_h: i32) -> (i32, i32) {
+    let w = ((f64::from(mon_w) * 0.22).round() as i32).clamp(390, 460);
+    let h = ((f64::from(mon_h) * 0.58).round() as i32).clamp(520, 760);
+    (w.min((mon_w - 48).max(340)), h.min((mon_h - 64).max(380)))
+}
+
+fn compact_panel_default_size() -> (i32, i32) {
+    if let Some(display) = gdk::Display::default()
+        && let Some(obj) = display.monitors().item(0)
+        && let Ok(monitor) = obj.downcast::<gdk::Monitor>()
+    {
+        let geom = monitor.geometry();
+        return compute_compact_panel_size(geom.width(), geom.height());
+    }
+    (420, 620)
+}
+
+fn selected_compact_item(
+    flowbox: &gtk4::FlowBox,
+    items: &[HistoryItem],
+) -> Option<(usize, HistoryItem)> {
+    let child = flowbox.selected_children().into_iter().next()?;
+    let id = child.widget_name();
+    items
+        .iter()
+        .enumerate()
+        .find(|(_, item)| item.id == id.as_str())
+        .map(|(idx, item)| (idx, item.clone()))
+}
+
+/// Opens a compact, resizable floating history panel that keeps most of the desktop visible.
+fn open_compact_panel(state: AppState) {
+    for win in state.app.windows() {
+        if win.widget_name() == COMPACT_PANEL_WIDGET_NAME {
+            win.close();
+        }
+    }
+
+    let (win_w, win_h) = compact_panel_default_size();
+    let items: Rc<RefCell<Vec<HistoryItem>>> = Rc::new(RefCell::new(state.store.list()));
+
+    let header = adw::HeaderBar::new();
+    header.add_css_class("editor-headerbar");
+    header.set_title_widget(Some(&adw::WindowTitle::new(tr("Verlauf", "History"), "")));
+
+    let page_current_lbl = gtk4::Label::builder()
+        .css_classes(["compact-page-current"])
+        .build();
+    let page_sep_lbl = gtk4::Label::builder()
+        .label("/")
+        .css_classes(["compact-page-sep"])
+        .build();
+    let page_total_lbl = gtk4::Label::builder()
+        .css_classes(["compact-page-total"])
+        .build();
+    let page_badge = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(4)
+        .valign(gtk4::Align::Center)
+        .css_classes(["compact-page-badge"])
+        .build();
+    page_badge.append(&page_current_lbl);
+    page_badge.append(&page_sep_lbl);
+    page_badge.append(&page_total_lbl);
+    header.pack_start(&page_badge);
+
+    let new_btn = gtk4::Button::builder()
+        .child(&icons::icon_image("jas-capture-region", 18))
+        .css_classes(["editor-bar-btn", "tool-size-medium"])
+        .tooltip_text(tr("Neue Aufnahme (N)", "New capture (N)"))
+        .build();
+    let prefs_btn = gtk4::Button::builder()
+        .child(&icons::icon_image("jas-settings", 18))
+        .css_classes(["editor-bar-btn", "tool-size-medium"])
+        .tooltip_text(tr("Einstellungen (,)", "Preferences (,)"))
+        .build();
+    header.pack_end(&prefs_btn);
+    header.pack_end(&new_btn);
+
+    let flowbox = gtk4::FlowBox::builder()
+        .min_children_per_line(2)
+        .max_children_per_line(6)
+        .column_spacing(10)
+        .row_spacing(10)
+        .homogeneous(true)
+        .selection_mode(gtk4::SelectionMode::Single)
+        .activate_on_single_click(false)
+        .valign(gtk4::Align::Start)
+        .margin_start(12)
+        .margin_end(12)
+        .margin_top(12)
+        .margin_bottom(12)
+        .css_classes(["compact-flowbox"])
+        .build();
+
+    let scroller = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .vexpand(true)
+        .hexpand(true)
+        .child(&flowbox)
+        .build();
+
+    let empty_capture_btn = gtk4::Button::builder()
+        .label(tr("Bereich aufnehmen", "Capture Region"))
+        .css_classes(["suggested-action", "pill"])
+        .halign(gtk4::Align::Center)
+        .build();
+    let empty_box = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(10)
+        .valign(gtk4::Align::Center)
+        .halign(gtk4::Align::Center)
+        .margin_start(24)
+        .margin_end(24)
+        .margin_top(24)
+        .margin_bottom(24)
+        .build();
+    empty_box.append(&icons::icon_image("jas-history", 48));
+    empty_box.append(
+        &gtk4::Label::builder()
+            .label(tr(
+                "Keine Screenshots vorhanden",
+                "No screenshots in history",
+            ))
+            .css_classes(["title-4"])
+            .wrap(true)
+            .justify(gtk4::Justification::Center)
+            .build(),
+    );
+    empty_box.append(
+        &gtk4::Label::builder()
+            .label(tr(
+                "Noch keine Screenshots — klicke auf Neu oder drücke Druck",
+                "No screenshots yet — click New or press Print",
+            ))
+            .css_classes(["dim-label"])
+            .wrap(true)
+            .justify(gtk4::Justification::Center)
+            .build(),
+    );
+    empty_box.append(&empty_capture_btn);
+
+    let stack = gtk4::Stack::builder().hexpand(true).vexpand(true).build();
+    stack.add_named(&scroller, Some("grid"));
+    stack.add_named(&empty_box, Some("empty"));
+
+    let meta_lbl = gtk4::Label::builder()
+        .css_classes(["compact-meta-label"])
+        .halign(gtk4::Align::Center)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .build();
+
+    let copy_btn = gtk4::Button::builder()
+        .child(&icons::icon_image("jas-copy", 22))
+        .tooltip_text(tr(
+            "In Zwischenablage kopieren (Enter / Strg+C)",
+            "Copy to clipboard (Enter / Ctrl+C)",
+        ))
+        .css_classes([
+            "carousel-action-btn",
+            "carousel-action-primary",
+            "compact-action-btn",
+        ])
+        .build();
+    let edit_btn = gtk4::Button::builder()
+        .child(&icons::icon_image("jas-edit", 22))
+        .tooltip_text(tr("Im Editor öffnen (E)", "Open in editor (E)"))
+        .css_classes(["carousel-action-btn", "compact-action-btn"])
+        .build();
+    let save_btn = gtk4::Button::builder()
+        .child(&icons::icon_image("jas-save", 22))
+        .tooltip_text(tr("Speichern unter… (Strg+S)", "Save as… (Ctrl+S)"))
+        .css_classes(["carousel-action-btn", "compact-action-btn"])
+        .build();
+    let del_btn = gtk4::Button::builder()
+        .child(&icons::icon_image("jas-delete", 22))
+        .tooltip_text(tr("Löschen (Entf)", "Delete (Del)"))
+        .css_classes([
+            "carousel-action-btn",
+            "carousel-action-danger",
+            "compact-action-btn",
+        ])
+        .build();
+
+    let btn_row = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(8)
+        .halign(gtk4::Align::Center)
+        .build();
+    btn_row.append(&copy_btn);
+    btn_row.append(&edit_btn);
+    btn_row.append(&save_btn);
+    btn_row.append(&del_btn);
+
+    let footer = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(7)
+        .css_classes(["compact-action-bar"])
+        .build();
+    footer.append(&meta_lbl);
+    footer.append(&btn_row);
+
+    let root = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(0)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    root.append(&header);
+    root.append(&stack);
+    root.append(&footer);
+
+    let toast_overlay = adw::ToastOverlay::new();
+    toast_overlay.set_child(Some(&root));
+
+    let window = adw::ApplicationWindow::builder()
+        .application(&state.app)
+        .title(format!("{} — VeloShot", tr("Verlauf", "History")))
+        .icon_name(crate::config::APP_ID)
+        .default_width(win_w)
+        .default_height(win_h)
+        .css_classes(["compact-history-window"])
+        .content(&toast_overlay)
+        .build();
+    window.set_widget_name(COMPACT_PANEL_WIDGET_NAME);
+    window.set_size_request(340, 380);
+
+    let update_ui_meta = Rc::new({
+        let items = Rc::clone(&items);
+        let flowbox = flowbox.clone();
+        let stack = stack.clone();
+        let page_badge = page_badge.clone();
+        let page_current_lbl = page_current_lbl.clone();
+        let page_total_lbl = page_total_lbl.clone();
+        let meta_lbl = meta_lbl.clone();
+        let copy_btn = copy_btn.clone();
+        let edit_btn = edit_btn.clone();
+        let save_btn = save_btn.clone();
+        let del_btn = del_btn.clone();
+        move || {
+            let list = items.borrow();
+            let total = list.len();
+            if total == 0 {
+                stack.set_visible_child_name("empty");
+                page_badge.set_visible(false);
+                meta_lbl.set_text("");
+                copy_btn.set_sensitive(false);
+                edit_btn.set_sensitive(false);
+                save_btn.set_sensitive(false);
+                del_btn.set_sensitive(false);
+                return;
+            }
+            stack.set_visible_child_name("grid");
+            page_badge.set_visible(true);
+            if let Some((idx, item)) = selected_compact_item(&flowbox, &list) {
+                page_current_lbl.set_text(&(idx + 1).to_string());
+                page_total_lbl.set_text(&total.to_string());
+                meta_lbl.set_text(&format!(
+                    "{}  •  {} × {}",
+                    item.formatted_time(),
+                    item.width,
+                    item.height
+                ));
+                copy_btn.set_sensitive(true);
+                edit_btn.set_sensitive(true);
+                save_btn.set_sensitive(true);
+                del_btn.set_sensitive(true);
+            } else {
+                page_current_lbl.set_text("—");
+                page_total_lbl.set_text(&total.to_string());
+                meta_lbl.set_text("");
+                copy_btn.set_sensitive(false);
+                edit_btn.set_sensitive(false);
+                save_btn.set_sensitive(false);
+                del_btn.set_sensitive(false);
+            }
+        }
+    });
+
+    let copy_flash_gen = Rc::new(Cell::new(0_u64));
+    let do_copy = Rc::new({
+        let items = Rc::clone(&items);
+        let flowbox = flowbox.clone();
+        let store = state.store.clone();
+        let toast_overlay = toast_overlay.clone();
+        let window = window.clone();
+        let copy_btn_flash = copy_btn.clone();
+        let copy_flash_gen = Rc::clone(&copy_flash_gen);
+        move |close_after: bool| {
+            let item = {
+                let list = items.borrow();
+                selected_compact_item(&flowbox, &list).map(|(_, it)| it)
+            };
+            if let Some(item) = item {
+                match store
+                    .load_image(&item)
+                    .and_then(|img| copy_rgba_to_clipboard(&img))
+                {
+                    Ok(()) => {
+                        crate::ui::flash_copy_feedback(
+                            &copy_btn_flash,
+                            &copy_flash_gen,
+                            "jas-copy",
+                            22,
+                        );
+                        if close_after {
+                            let win_close = window.clone();
+                            glib::timeout_add_local_once(
+                                std::time::Duration::from_millis(180),
+                                move || win_close.close(),
+                            );
+                        } else {
+                            toast_overlay.add_toast(plain_toast(tr(
+                                "In Zwischenablage kopiert",
+                                "Copied to clipboard",
+                            )));
+                        }
+                    }
+                    Err(err) => {
+                        toast_overlay
+                            .add_toast(plain_toast(&format!("{}: {err}", tr("Fehler", "Error"))));
+                    }
+                }
+            }
+        }
+    });
+
+    let do_edit = Rc::new({
+        let items = Rc::clone(&items);
+        let flowbox = flowbox.clone();
+        let state = state.clone();
+        let window = window.clone();
+        let toast_overlay = toast_overlay.clone();
+        move || {
+            let item = {
+                let list = items.borrow();
+                selected_compact_item(&flowbox, &list).map(|(_, it)| it)
+            };
+            if let Some(item) = item {
+                match state.store.load_image(&item) {
+                    Ok(img) => {
+                        window.close();
+                        editor::open_editor(state.clone(), img, Some(item));
+                    }
+                    Err(err) => {
+                        toast_overlay
+                            .add_toast(plain_toast(&format!("{}: {err}", tr("Fehler", "Error"))));
+                    }
+                }
+            }
+        }
+    });
+
+    let do_save = Rc::new({
+        let items = Rc::clone(&items);
+        let flowbox = flowbox.clone();
+        let state = state.clone();
+        let window = window.clone();
+        let toast_overlay = toast_overlay.clone();
+        move || {
+            let item = {
+                let list = items.borrow();
+                selected_compact_item(&flowbox, &list).map(|(_, it)| it)
+            };
+            if let Some(item) = item {
+                let (save_dir, initial_name) = {
+                    let cfg = state.config.borrow();
+                    (
+                        cfg.ensure_effective_save_dir(),
+                        cfg.format_export_filename(item.created_at, item.width, item.height),
+                    )
+                };
+                let dialog = gtk4::FileDialog::builder()
+                    .title(tr("Screenshot speichern", "Save Screenshot"))
+                    .initial_name(&initial_name)
+                    .initial_folder(&gtk4::gio::File::for_path(save_dir))
+                    .build();
+                let store = state.store.clone();
+                let export_fmt = state.config.borrow().export_format;
+                let toast_overlay = toast_overlay.clone();
+                dialog.save(Some(&window), gtk4::gio::Cancellable::NONE, move |res| {
+                    if let Ok(file) = res
+                        && let Some(dest) = file.path()
+                    {
+                        match store.load_image(&item).and_then(|img| {
+                            crate::capture::export_rgba_image(&img, &dest, export_fmt)
+                        }) {
+                            Ok(()) => toast_overlay.add_toast(plain_toast(&format!(
+                                "{}: {}",
+                                tr("Gespeichert", "Saved"),
+                                dest.file_name().and_then(|n| n.to_str()).unwrap_or("Bild")
+                            ))),
+                            Err(err) => toast_overlay.add_toast(plain_toast(&format!(
+                                "{}: {err}",
+                                tr("Fehler", "Error")
+                            ))),
+                        }
+                    }
+                });
+            }
+        }
+    });
+
+    let do_delete = Rc::new({
+        let items = Rc::clone(&items);
+        let flowbox = flowbox.clone();
+        let store = state.store.clone();
+        let update_ui_meta = Rc::clone(&update_ui_meta);
+        let toast_overlay = toast_overlay.clone();
+        move || {
+            let selected_child = flowbox.selected_children().into_iter().next();
+            let selected = {
+                let list = items.borrow();
+                selected_compact_item(&flowbox, &list)
+            };
+            if let (Some(child), Some((idx, item))) = (selected_child, selected) {
+                if let Err(err) = store.delete(&item.id) {
+                    toast_overlay.add_toast(plain_toast(&format!(
+                        "{}: {err}",
+                        tr("Löschen fehlgeschlagen", "Delete failed")
+                    )));
+                    return;
+                }
+                flowbox.remove(&child);
+                let new_len = {
+                    let mut list = items.borrow_mut();
+                    list.retain(|i| i.id != item.id);
+                    list.len()
+                };
+                if new_len > 0 {
+                    let next_idx = idx.min(new_len - 1) as i32;
+                    if let Some(next_child) = flowbox.child_at_index(next_idx) {
+                        flowbox.select_child(&next_child);
+                        next_child.grab_focus();
+                    }
+                }
+                update_ui_meta();
+            }
+        }
+    });
+
+    for item in items.borrow().iter() {
+        let thumb_tex = state
+            .store
+            .ensure_thumbnail(item)
+            .ok()
+            .and_then(|p| gdk::Texture::from_filename(&p).ok());
+
+        let picture = gtk4::Picture::builder()
+            .content_fit(gtk4::ContentFit::Contain)
+            .can_shrink(true)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        if let Some(ref tex) = thumb_tex {
+            picture.set_paintable(Some(tex));
+        }
+
+        let thumb_frame = gtk4::Box::builder()
+            .css_classes(["compact-thumb-frame"])
+            .height_request(104)
+            .overflow(gtk4::Overflow::Hidden)
+            .build();
+        thumb_frame.append(&picture);
+
+        let local_time = item
+            .created_at
+            .with_timezone(&chrono::Local)
+            .format("%d.%m. %H:%M")
+            .to_string();
+        let time_lbl = gtk4::Label::builder()
+            .label(&local_time)
+            .css_classes(["compact-card-time"])
+            .hexpand(true)
+            .xalign(0.0)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .build();
+        let dims_lbl = gtk4::Label::builder()
+            .label(format!("{}×{}", item.width, item.height))
+            .css_classes(["compact-card-dims"])
+            .xalign(1.0)
+            .build();
+        let card_meta_row = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(4)
+            .build();
+        card_meta_row.append(&time_lbl);
+        card_meta_row.append(&dims_lbl);
+
+        let card_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(5)
+            .margin_start(6)
+            .margin_end(6)
+            .margin_top(6)
+            .margin_bottom(6)
+            .tooltip_text(format!(
+                "{}  •  {} × {}",
+                item.formatted_time(),
+                item.width,
+                item.height
+            ))
+            .build();
+        card_box.append(&thumb_frame);
+        card_box.append(&card_meta_row);
+
+        let child = gtk4::FlowBoxChild::builder()
+            .css_classes(["compact-history-card"])
+            .child(&card_box)
+            .build();
+        child.set_widget_name(&item.id);
+
+        // Drag-and-drop file export straight from the compact panel
+        let drag_source = gtk4::DragSource::new();
+        drag_source.set_actions(gdk::DragAction::COPY);
+        let img_path = state.store.image_path(item);
+        let drag_tex = thumb_tex.clone();
+        drag_source.connect_prepare(move |src, _, _| {
+            if let Some(ref tex) = drag_tex {
+                src.set_icon(Some(tex), 0, 0);
+            }
+            let file = gtk4::gio::File::for_path(&img_path);
+            let file_list = gdk::FileList::from_array(&[file]);
+            Some(gdk::ContentProvider::for_value(&file_list.to_value()))
+        });
+        card_box.add_controller(drag_source);
+
+        // Double-click opens in editor
+        let click = gtk4::GestureClick::new();
+        let flowbox_dbl = flowbox.clone();
+        let child_dbl = child.clone();
+        let do_edit_dbl = Rc::clone(&do_edit);
+        click.connect_pressed(move |_, n_press, _, _| {
+            if n_press >= 2 {
+                flowbox_dbl.select_child(&child_dbl);
+                do_edit_dbl();
+            }
+        });
+        card_box.add_controller(click);
+
+        flowbox.append(&child);
+    }
+
+    {
+        let update_sel = Rc::clone(&update_ui_meta);
+        flowbox.connect_selected_children_changed(move |_| {
+            update_sel();
+        });
+    }
+
+    if let Some(first_child) = flowbox.child_at_index(0) {
+        flowbox.select_child(&first_child);
+    }
+    update_ui_meta();
+
+    // Wire action buttons
+    {
+        let do_copy = Rc::clone(&do_copy);
+        copy_btn.connect_clicked(move |_| do_copy(false));
+    }
+    {
+        let do_edit = Rc::clone(&do_edit);
+        edit_btn.connect_clicked(move |_| do_edit());
+    }
+    {
+        let do_save = Rc::clone(&do_save);
+        save_btn.connect_clicked(move |_| do_save());
+    }
+    {
+        let do_delete = Rc::clone(&do_delete);
+        del_btn.connect_clicked(move |_| do_delete());
+    }
+    {
+        let state_new = state.clone();
+        let win_new = window.clone();
+        new_btn.connect_clicked(move |_| {
+            win_new.close();
+            trigger_capture_flow(state_new.clone(), None);
+        });
+    }
+    {
+        let state_empty = state.clone();
+        let win_empty = window.clone();
+        empty_capture_btn.connect_clicked(move |_| {
+            win_empty.close();
+            trigger_capture_flow(state_empty.clone(), None);
+        });
+    }
+    {
+        let state_prefs = state.clone();
+        let win_prefs = window.clone();
+        prefs_btn.connect_clicked(move |_| {
+            preferences::open_preferences(state_prefs.clone(), Some(win_prefs.upcast_ref()));
+        });
+    }
+
+    // Keyboard shortcuts (capture phase so Esc/Enter/C/E/Del/N work while FlowBox holds focus)
+    let key_ctrl = gtk4::EventControllerKey::new();
+    key_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    let win_key = window.clone();
+    let state_key = state.clone();
+    key_ctrl.connect_key_pressed(move |_, key, _, mods| {
+        let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
+        match key {
+            gdk::Key::Escape => {
+                win_key.close();
+                glib::Propagation::Stop
+            }
+            gdk::Key::Return | gdk::Key::KP_Enter => {
+                do_copy(true);
+                glib::Propagation::Stop
+            }
+            gdk::Key::c | gdk::Key::C if ctrl => {
+                do_copy(false);
+                glib::Propagation::Stop
+            }
+            gdk::Key::s | gdk::Key::S if ctrl => {
+                do_save();
+                glib::Propagation::Stop
+            }
+            gdk::Key::e | gdk::Key::E if !ctrl => {
+                do_edit();
+                glib::Propagation::Stop
+            }
+            gdk::Key::Delete | gdk::Key::KP_Delete => {
+                do_delete();
+                glib::Propagation::Stop
+            }
+            gdk::Key::n | gdk::Key::N if !ctrl => {
+                win_key.close();
+                trigger_capture_flow(state_key.clone(), None);
+                glib::Propagation::Stop
+            }
+            gdk::Key::comma => {
+                preferences::open_preferences(state_key.clone(), Some(win_key.upcast_ref()));
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        }
+    });
+    window.add_controller(key_ctrl);
+
+    window.present();
+    if let Some(first_child) = flowbox.child_at_index(0) {
+        first_child.grab_focus();
+    }
 }
 
 fn outer_margins_from_size(width: i32, height: i32) -> (i32, i32) {
@@ -2971,5 +3629,26 @@ mod tests {
             step_hover_lifts(&mut lifts, None, 1.0 / 60.0);
         }
         assert!(!lifts.contains_key(&2));
+    }
+
+    #[test]
+    fn compact_panel_size_leaves_most_screen_visible() {
+        let (w1080, h1080) = compute_compact_panel_size(1920, 1080);
+        assert!((390..=460).contains(&w1080));
+        assert!((520..=760).contains(&h1080));
+        assert!(f64::from(w1080 * h1080) / f64::from(1920 * 1080) < 0.20);
+
+        let (w1440, h1440) = compute_compact_panel_size(2560, 1440);
+        assert!((390..=460).contains(&w1440));
+        assert!((520..=760).contains(&h1440));
+        assert!(f64::from(w1440 * h1440) / f64::from(2560 * 1440) < 0.15);
+
+        let (w_small, h_small) = compute_compact_panel_size(800, 600);
+        assert!(w_small < 800 && h_small < 600);
+        assert!(w_small >= 340 && h_small >= 380);
+
+        let (w_tiny, h_tiny) = compute_compact_panel_size(400, 450);
+        assert!((340..400).contains(&w_tiny));
+        assert!((380..450).contains(&h_tiny));
     }
 }

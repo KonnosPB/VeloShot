@@ -1813,13 +1813,13 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
             "Carrouselstijl",
             "Stile carosello",
         ),
-        "Choose between Bell Curve, Hero Fly-Out, or minimal Classic view" => pick(
+        "Choose between Bell Curve, Hero Fly-Out, Classic, or Compact Floating Panel" => pick(
             lang,
-            "Επιλέξτε Καμπύλη Gauss, Αιώρηση σε πλήρη προβολή ή Κλασική προβολή χωρίς κίνηση",
-            "Choisissez entre Courbe de Gauss, Déploiement ou vue Classique sans animation",
-            "Elija entre Campana de Gauss, Vuelo emergente o vista Clásica sin animación",
-            "Kies tussen Gauss-klok, Uitvliegen of Klassieke weergave zonder animatie",
-            "Scegli tra Campana di Gauss, Volo in primo piano o vista Classica senza animazione",
+            "Επιλέξτε Καμπύλη Gauss, Αιώρηση, Κλασική προβολή ή Συμπαγές αιωρούμενο παράθυρο",
+            "Choisissez entre Courbe de Gauss, Déploiement, vue Classique ou Fenêtre flottante compacte",
+            "Elija entre Campana de Gauss, Vuelo emergente, vista Clásica o Ventana flotante compacta",
+            "Kies tussen Gauss-klok, Uitvliegen, Klassiek of Compact zwevend venster",
+            "Scegli tra Campana di Gauss, Volo in primo piano, Classica o Finestra mobile compatta",
         ),
         "Bell Curve (Gaussian)" => pick(
             lang,
@@ -1844,6 +1844,14 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
             "Clásico (Sin animación)",
             "Klassiek (Zonder animatie)",
             "Classico (Senza animazione)",
+        ),
+        "Compact (Floating Panel)" => pick(
+            lang,
+            "Συμπαγές (Αιωρούμενο παράθυρο)",
+            "Compact (Fenêtre flottante)",
+            "Compacto (Ventana flotante)",
+            "Compact (Zwevend venster)",
+            "Compatto (Finestra mobile)",
         ),
 
         _ => None,

@@ -1488,12 +1488,12 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
             "Karusellstil",
             "Karusellin tyyli",
         ),
-        "Choose between Bell Curve, Hero Fly-Out, or minimal Classic view" => pick(
+        "Choose between Bell Curve, Hero Fly-Out, Classic, or Compact Floating Panel" => pick(
             lang,
-            "Välj mellan Gaussklocka, Utflygning eller klassisk vy utan animering",
-            "Vælg mellem Gauss-klokke, Udflyvning eller klassisk visning uden animation",
-            "Velg mellom Gauss-klokke, Utflyging eller klassisk visning uten animasjon",
-            "Valitse Gaussin käyrä, Esille liukuva tai perinteinen näkymä ilman animaatiota",
+            "Välj mellan Gaussklocka, Utflygning, Klassisk vy eller Kompakt flytande fönster",
+            "Vælg mellem Gauss-klokke, Udflyvning, Klassisk visning eller Kompakt svævende vindue",
+            "Velg mellom Gauss-klokke, Utflyging, Klassisk visning eller Kompakt flytende vindu",
+            "Valitse Gaussin käyrä, Esille liukuva, Perinteinen tai Kompakti kelluva ikkuna",
         ),
         "Bell Curve (Gaussian)" => pick(
             lang,
@@ -1515,6 +1515,13 @@ pub(super) fn translate(lang: ResolvedLang, en: &'static str) -> Option<&'static
             "Klassisk (Uden animation)",
             "Klassisk (Uten animasjon)",
             "Perinteinen (Ei animaatiota)",
+        ),
+        "Compact (Floating Panel)" => pick(
+            lang,
+            "Kompakt (Flytande fönster)",
+            "Kompakt (Svævende vindue)",
+            "Kompakt (Flytende vindu)",
+            "Kompakti (Kelluva ikkuna)",
         ),
 
         _ => None,

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Compact Floating History Panel (`CarouselStyle::CompactPanel`):** Added a 4th space-saving history presentation mode (**Compact (Floating Panel)** / **Kompakt (Schwebendes Fenster)**) that opens as a compact, movable, resizable floating window with a responsive multi-column thumbnail grid so most of the desktop stays visible while working, featuring direct drag-and-drop file export, double-click to edit, a compact `n / X` counter badge, keyboard navigation, and a pinned two-tone quick-action footer (localized across all 17 languages).
+
 ## [0.2.8] - 2026-12-15
 
 ### Fixed

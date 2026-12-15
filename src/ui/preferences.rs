@@ -219,21 +219,12 @@ fn build_preferences_page(
     let style_row = adw::ComboRow::builder()
         .title(tr("Karussell-Stil", "Carousel Style"))
         .subtitle(tr(
-            "Wähle zwischen Gauß-Glocke, Herausfliegen oder schlichter klassischer Ansicht",
-            "Choose between Bell Curve, Hero Fly-Out, or minimal Classic view",
+            "Wähle zwischen Gauß-Glocke, Herausfliegen, Klassisch oder kompaktem schwebendem Fenster",
+            "Choose between Bell Curve, Hero Fly-Out, Classic, or Compact Floating Panel",
         ))
         .model(&style_model)
         .selected(state.config.borrow().carousel_style.to_index())
         .build();
-
-    let state_style = state.clone();
-    style_row.connect_selected_notify(move |row| {
-        let style = CarouselStyle::from_index(row.selected());
-        let mut cfg = state_style.config.borrow_mut();
-        cfg.carousel_style = style;
-        let _ = cfg.save();
-    });
-    carousel_group.add(&style_row);
 
     let position_labels: Vec<&str> = CarouselPosition::ALL.iter().map(|p| p.label()).collect();
     let position_model = StringList::new(&position_labels);
@@ -246,6 +237,18 @@ fn build_preferences_page(
         .model(&position_model)
         .selected(state.config.borrow().carousel_position.to_index())
         .build();
+    position_row.set_sensitive(state.config.borrow().carousel_style != CarouselStyle::CompactPanel);
+
+    let state_style = state.clone();
+    let position_row_for_style = position_row.clone();
+    style_row.connect_selected_notify(move |row| {
+        let style = CarouselStyle::from_index(row.selected());
+        position_row_for_style.set_sensitive(style != CarouselStyle::CompactPanel);
+        let mut cfg = state_style.config.borrow_mut();
+        cfg.carousel_style = style;
+        let _ = cfg.save();
+    });
+    carousel_group.add(&style_row);
 
     let state_pos = state.clone();
     position_row.connect_selected_notify(move |row| {
