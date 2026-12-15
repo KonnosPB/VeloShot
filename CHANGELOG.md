@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-15
+
 ### Fixed
 - **Native Snap Autostart (`snap userd --autostart`):** Declared `autostart: io.github.konnospb.VeloShot.desktop` in `snap/snapcraft.yaml`, enabled Snap autostart by default on first launch (`$SNAP_USER_DATA/.config/autostart/io.github.konnospb.VeloShot.desktop` with `Exec=veloshot daemon`, respecting explicit user disable via `Hidden=true`), and unlocked the **Start automatically at login** switch in Preferences under Snap confinement.
 - **Hardened Cold-Boot `GlobalShortcuts` Portal Rebinding:** Extended startup portal retry backoff from 13.5 s to 62 s and added staggered post-boot settle rebinds (`+12 s` and `+37 s` with session retry) so Snap global shortcuts reliably survive 25–30 s GNOME 50 / `xdg-desktop-portal-gnome` cold-boot timeouts.
