@@ -308,6 +308,7 @@ fn main() -> ExitCode {
 
         if !init_cmd.get() {
             ui::install_css();
+            autostart::ensure_snap_autostart_default();
             init_cmd.set(true);
 
             // Keep single-instance app alive so tray menu & Wayland clipboard persist.

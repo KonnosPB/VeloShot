@@ -181,7 +181,6 @@ fn build_preferences_page(
             "Starts the VeloShot background daemon (tray icon &amp; shortcuts) automatically after reboot",
         ))
         .active(crate::autostart::is_autostart_enabled())
-        .sensitive(!shortcuts::is_running_in_snap())
         .build();
     let autostart_guard = Rc::new(Cell::new(false));
     let toast_autostart = toast_overlay.clone();

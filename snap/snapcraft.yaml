@@ -19,6 +19,7 @@ apps:
   veloshot:
     command: bin/veloshot
     desktop: usr/share/applications/io.github.konnospb.VeloShot.desktop
+    autostart: io.github.konnospb.VeloShot.desktop
     extensions: [gnome]
     common-id: io.github.konnospb.VeloShot
     plugs:

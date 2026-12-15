@@ -20,9 +20,6 @@ pub fn autostart_file_path() -> PathBuf {
 
 /// Returns `true` if VeloShot autostart is currently enabled on disk.
 pub fn is_autostart_enabled() -> bool {
-    if is_running_in_snap() {
-        return false;
-    }
     is_enabled_at(&autostart_file_path())
 }
 
@@ -41,17 +38,22 @@ fn is_enabled_at(path: &Path) -> bool {
     true
 }
 
-fn format_autostart_entry(exec_path: &str) -> String {
+fn format_autostart_entry(exec_line: &str, enabled: bool) -> String {
+    let extra = if enabled {
+        "X-GNOME-Autostart-enabled=true\n"
+    } else {
+        "Hidden=true\nX-GNOME-Autostart-enabled=false\n"
+    };
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
          Name=VeloShot\n\
          Comment=Fast Ubuntu Wayland screenshot tool\n\
-         Exec=\"{exec_path}\" daemon\n\
+         Exec={exec_line}\n\
          Icon={APP_ID}\n\
          Terminal=false\n\
          Categories=Utility;\n\
-         X-GNOME-Autostart-enabled=true\n"
+         {extra}"
     )
 }
 
@@ -65,7 +67,8 @@ fn set_enabled_at(path: &Path, exec_path: &str, enabled: bool) -> Result<()> {
                 )
             })?;
         }
-        fs::write(path, format_autostart_entry(exec_path)).with_context(|| {
+        let exec_line = format!("\"{exec_path}\" daemon");
+        fs::write(path, format_autostart_entry(&exec_line, true)).with_context(|| {
             format!("Konnte Autostart-Datei nicht schreiben: {}", path.display())
         })?;
     } else if path.exists() {
@@ -76,21 +79,45 @@ fn set_enabled_at(path: &Path, exec_path: &str, enabled: bool) -> Result<()> {
     Ok(())
 }
 
+fn set_snap_enabled_at(path: &Path, enabled: bool) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "Konnte Autostart-Ordner nicht anlegen: {}",
+                parent.display()
+            )
+        })?;
+    }
+    fs::write(path, format_autostart_entry("veloshot daemon", enabled))
+        .with_context(|| format!("Konnte Autostart-Datei nicht schreiben: {}", path.display()))?;
+    Ok(())
+}
+
+fn ensure_snap_autostart_default_at(path: &Path) {
+    if !path.exists() {
+        let _ = set_snap_enabled_at(path, true);
+    }
+}
+
+/// Ensures Snap packages enable `snap userd --autostart` by default on first launch,
+/// while preserving an explicit user opt-out (`Hidden=true`).
+pub fn ensure_snap_autostart_default() {
+    if is_running_in_snap() {
+        ensure_snap_autostart_default_at(&autostart_file_path());
+    }
+}
+
 /// Enables or disables launching `veloshot daemon` automatically on desktop login.
 pub fn set_autostart_enabled(enabled: bool) -> Result<String> {
     if is_running_in_snap() {
-        return Ok(tr(
-            "Im Snap-Modus bitte VeloShot in den GNOME-Startprogrammen hinzufügen.",
-            "In Snap mode, please add VeloShot in GNOME Startup Applications.",
-        )
-        .to_string());
+        set_snap_enabled_at(&autostart_file_path(), enabled)?;
+    } else {
+        let exe = env::current_exe()
+            .context("Konnte Programmpfad nicht ermitteln")?
+            .to_string_lossy()
+            .into_owned();
+        set_enabled_at(&autostart_file_path(), &exe, enabled)?;
     }
-
-    let exe = env::current_exe()
-        .context("Konnte Programmpfad nicht ermitteln")?
-        .to_string_lossy()
-        .into_owned();
-    set_enabled_at(&autostart_file_path(), &exe, enabled)?;
 
     if enabled {
         Ok(tr("Autostart aktiviert", "Autostart enabled").to_string())
@@ -127,6 +154,33 @@ mod tests {
         set_enabled_at(&file, "/usr/local/bin/veloshot", false).unwrap();
         assert!(!file.exists());
         assert!(!is_enabled_at(&file));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn snap_autostart_initializes_once_and_respects_disable() {
+        let dir =
+            std::env::temp_dir().join(format!("veloshot-snap-autostart-{}", uuid::Uuid::new_v4()));
+        let file = dir.join(format!("{APP_ID}.desktop"));
+
+        // First launch creates enabled Snap autostart entry using `Exec=veloshot daemon`
+        ensure_snap_autostart_default_at(&file);
+        assert!(is_enabled_at(&file));
+        let body = fs::read_to_string(&file).unwrap();
+        assert!(body.contains("Exec=veloshot daemon"));
+        assert!(body.contains("X-GNOME-Autostart-enabled=true"));
+
+        // Disabling writes explicit Hidden=true marker so subsequent boots don't re-enable it
+        set_snap_enabled_at(&file, false).unwrap();
+        assert!(file.exists());
+        assert!(!is_enabled_at(&file));
+        ensure_snap_autostart_default_at(&file);
+        assert!(!is_enabled_at(&file));
+
+        // Re-enabling restores active state
+        set_snap_enabled_at(&file, true).unwrap();
+        assert!(is_enabled_at(&file));
 
         let _ = fs::remove_dir_all(&dir);
     }
