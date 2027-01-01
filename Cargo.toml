@@ -29,7 +29,7 @@ dirs = "7"
 uuid = { version = "1", features = ["v4"] }
 anyhow = "1"
 async-channel = "2"
-ksni = "0.3"
+ksni = "0.4"
 
 [profile.release]
 opt-level = 3
